@@ -110,9 +110,11 @@ python3 main.py [--trace]
 
 - `main.py`: CLI entry point; reads the setlist, drives processing, and
   combines the output files.
-- `chordpro.py`: ChordPro parsing --- title/lyrics/section extraction,
-  key transposition, and PDF rendering via the `chordpro` tool.
+- `chordpro.py`: ChordPro parsing --- lyrics and section extraction ---
+  and chord-chart PDF rendering (including capo charts) via the
+  `chordpro` tool.
 - `config.py`: loads runtime configuration from environment variables.
+- `tools.py`: runs the external command-line tools.
 - `tests/`: unit tests (`test_*.py`) and shared helpers.
 - `requirements.txt`: Python library and dev-tool dependencies.
 - `makefile`: build, run, lint, test, and packaging commands.
@@ -152,14 +154,3 @@ VS Code is configured to:
 
 If VS Code doesn't pick up your modules, use "Python: Select
 Interpreter" and choose `./.venv/bin/python`.
-
-# Docker support
-
-Several `make` commands run inside a Docker container instead of a local
-virtual environment:
-
-- `make docker-run` to build and run the app.
-- `make docker-lint` to build and lint the app.
-- `make docker-test` to build and test the app.
-- `make docker-build` to build the Docker image (usually triggered
-  automatically when source files change).

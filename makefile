@@ -98,7 +98,7 @@ dist: .venv
 
 .PHONY: edit
 edit:
-	${EDITOR} readme.md main.py $(PY_SOURCES) makefile requirements.txt .gitignore
+	${EDITOR} readme.md $(PY_SOURCES) makefile requirements.txt .gitignore
 
 .PHONY: format
 format: .venv
@@ -119,39 +119,4 @@ clean:
 	rm -f .coverage
 	rm -rf build
 	rm -rf dist
-
-# 
-# Docker 
-# 
-
-# You can set a sensible default for DOCKER_IMAGE by sourcing env.sh.
-
-.PHONY: docker-run
-docker-run: docker-build
-	test -n "$(DOCKER_IMAGE)" || (echo "DOCKER_IMAGE is not set" && exit 1)
-	docker run --rm -it $(DOCKER_IMAGE) make run
-
-.PHONY: docker-test
-docker-test: docker-build
-	test -n "$(DOCKER_IMAGE)" || (echo "DOCKER_IMAGE is not set" && exit 1)
-	docker run --rm -it $(DOCKER_IMAGE) make test
-
-.PHONY: docker-lint
-docker-lint: docker-build
-	test -n "$(DOCKER_IMAGE)" || (echo "DOCKER_IMAGE is not set" && exit 1)
-	docker run --rm -it $(DOCKER_IMAGE) make lint
-
-.PHONY: docker-clean
-docker-clean:
-	test -n "$(DOCKER_IMAGE)" || (echo "DOCKER_IMAGE is not set" && exit 1)
-	docker image rm $(DOCKER_IMAGE) || true
-	rm .docker-built || true
-
-.PHONY: docker-build
-docker-build: .docker-built
-
-.docker-built: Dockerfile makefile requirements.txt $(PY_SOURCES)
-	# Build the Docker image
-	test -n "$(DOCKER_IMAGE)" || (echo "DOCKER_IMAGE is not set" && exit 1)
-	docker build -t $(DOCKER_IMAGE) .
-	touch .docker-built
+	rm -f main.spec
