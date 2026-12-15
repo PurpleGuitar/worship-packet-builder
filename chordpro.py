@@ -134,9 +134,15 @@ def render_chordpro_to_pdf(
     """Render a ChordPro file from the music folder to a PDF in the output folder.
 
     The chart uses chordpro-config-default.json plus <song basename>.json if
-    it exists. With a capo, the chart is transposed down `capo` semitones from
-    the original key in the filename suffix, named for the new key, and
-    subtitled: 'song-Bb' with capo 3 gives 'song-G.pdf', 'Guitar: Capo 3 to Bb'.
+    it exists. With a capo, the chart is transposed from the original key in
+    the filename suffix to the key whose shapes sound in it with that capo,
+    named for the new key, and subtitled: 'song-Bb' with capo 3 gives
+    'song-G.pdf', 'Guitar: Capo 3 to Bb'.
+
+    The capo transposition is done upward (12 - capo semitones, which is the
+    same as down `capo`) so chordpro spells accidentals with sharps, the way
+    guitarists expect for capo shapes: 'E/G#' with capo 2 becomes 'D/F#',
+    not 'D/Gb'.
 
     Returns the PDF path.
     """
@@ -158,7 +164,8 @@ def render_chordpro_to_pdf(
                 f"Cannot make a capo chart for '{chordpro_filename}': "
                 "filename does not end with a key suffix like '-G' or '-Bb'."
             )
-        chart_key = transpose_key_by_semitones(original_key, -capo)
+        semitones = 12 - capo
+        chart_key = transpose_key_by_semitones(original_key, semitones)
         logging.debug(
             "Capo %d chart for '%s': %s shapes sound in %s",
             capo,
@@ -169,7 +176,7 @@ def render_chordpro_to_pdf(
         args.extend(
             [
                 "--transpose",
-                str(-capo),
+                str(semitones),
                 f"--meta=subtitle=Guitar: Capo {capo} to {original_key}",
             ]
         )

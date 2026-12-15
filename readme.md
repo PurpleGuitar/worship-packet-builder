@@ -45,10 +45,12 @@ For each song the builder:
 1.  Renders the ChordPro file to a chord-chart PDF (using
     `chordpro-config-default.json` plus an optional per-song config
     file).
-2.  If `capo` is set, renders a second PDF for guitar, transposed down
-    that many semitones from the original key encoded in the filename
-    suffix (e.g. `-G`, `-Bb`), with a subtitle like
-    `Guitar: Capo 3 to Bb`. The older `transpose: N` property is still
+2.  If `capo` is set, renders a second PDF for guitar in the key whose
+    shapes sound in the original key with that capo (e.g. a song in `A`
+    with `capo: 2` gives a chart in `G`), with a subtitle like
+    `Guitar: Capo 2 to A`. The original key comes from the filename
+    suffix (e.g. `-G`, `-Bb`). Accidentals are spelled with sharps,
+    e.g. `D/F#` rather than `D/Gb`. The older `transpose: N` property is still
     accepted, with a warning, and converted to the matching capo fret.
 3.  Extracts the lyrics --- stripping chords, directives, and comments
     --- to a Markdown file.

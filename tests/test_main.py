@@ -378,7 +378,7 @@ class EndToEndTest(TempFolderTestCase):
             + tail
             + (self.o("song-a-Bb.pdf"), self.m("song-a-Bb.chordpro")),
             ("chordpro", "--config", default_config, "--page-size", "letter")
-            + ("--meta=ccli_license=12345", "--transpose", "-3")
+            + ("--meta=ccli_license=12345", "--transpose", "9")
             + ("--meta=subtitle=Guitar: Capo 3 to Bb", "--output")
             + (self.o("song-a-G.pdf"), self.m("song-a-Bb.chordpro")),
             ("chordpro", "--config", default_config)

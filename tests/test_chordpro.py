@@ -169,14 +169,14 @@ class RenderChordProToPdfTest(TempFolderTestCase):
         self.assertEqual(command[3:5], ["--config", custom])
 
     def test_capo_chart(self, mock_run: MagicMock) -> None:
-        """A capo chart is transposed down, named for its key, and subtitled."""
+        """A capo chart is transposed up 12-capo, named for its key, and subtitled."""
         command = self.render(mock_run, "song-Bb.chordpro", 3)
         self.assertEqual(
             command[-7:],
             [
                 "--meta=ccli_license=123",
                 "--transpose",
-                "-3",
+                "9",
                 "--meta=subtitle=Guitar: Capo 3 to Bb",
                 "--output",
                 "/out/song-G.pdf",
@@ -184,11 +184,20 @@ class RenderChordProToPdfTest(TempFolderTestCase):
             ],
         )
 
-    def test_capo_chart_uses_flat_key_names(self, mock_run: MagicMock) -> None:
-        """Chart keys reached by transposing down are spelled with flats."""
+    def test_capo_chart_transposes_up_for_sharps(self, mock_run: MagicMock) -> None:
+        """Capo 2 on a song in A gives G shapes by transposing up 10."""
+        command = self.render(mock_run, "how-great-is-our-god-A.chordpro", 2)
+        self.assertIn("/out/how-great-is-our-god-G.pdf", command)
+        self.assertEqual(
+            command[-6:-3], ["--transpose", "10", "--meta=subtitle=Guitar: Capo 2 to A"]
+        )
+
+    def test_capo_chart_uses_sharp_key_names(self, mock_run: MagicMock) -> None:
+        """Chart keys are spelled with sharps, matching chordpro's chords."""
         command = self.render(mock_run, "song-E.chordpro", 1)
-        self.assertIn("/out/song-Eb.pdf", command)
-        self.assertIn("--meta=subtitle=Guitar: Capo 1 to E", command)
+        self.assertIn("/out/song-D#.pdf", command)
+        self.assertIn("--transpose", command)
+        self.assertEqual(command[command.index("--transpose") + 1], "11")
 
     def test_capo_chart_requires_key_suffix(self, mock_run: MagicMock) -> None:
         """A capo chart for a file with no key suffix raises ValueError."""
