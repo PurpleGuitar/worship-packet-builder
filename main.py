@@ -414,12 +414,7 @@ def process_song(song_name: str, config: Config) -> SongInfo:
     # If capo is specified in frontmatter, also render a capo chart for guitar.
     capo = read_capo(song_frontmatter, song_filename)
     if capo:
-        capo_pdf_filepath = render_capo_chord_pdf(
-            chordpro_filename,
-            capo,
-            config,
-            expected_key=song_frontmatter.get("transpose_key"),
-        )
+        capo_pdf_filepath = render_capo_chord_pdf(chordpro_filename, capo, config)
         song_info.chords_pdf_filepaths.append(capo_pdf_filepath)
         song_info.guitarist_chords_pdf_filepaths.append(capo_pdf_filepath)
     else:

@@ -256,21 +256,3 @@ class RenderChordProToPdfTest(TempFolderTestCase):
         with self.assertRaises(ValueError):
             chordpro.render_capo_chord_pdf("song.chordpro", 2, self.config())
         mock_run.assert_not_called()
-
-    def test_expected_key_mismatch_warns(self, mock_run: MagicMock) -> None:
-        """An expected key that disagrees is warned about and ignored."""
-        with self.assertLogs(level="WARNING") as logs:
-            result = chordpro.render_capo_chord_pdf(
-                "song-Bb.chordpro", 3, self.config(), expected_key="A"
-            )
-        self.assertEqual(result, "/out/song-G.pdf")
-        self.assertIn("does not match", logs.output[0])
-        mock_run.assert_called_once()
-
-    def test_expected_key_match_is_silent(self, mock_run: MagicMock) -> None:
-        """An expected key that agrees logs no warning."""
-        with self.assertNoLogs(level="WARNING"):
-            chordpro.render_capo_chord_pdf(
-                "song-Bb.chordpro", 3, self.config(), expected_key="G"
-            )
-        mock_run.assert_called_once()

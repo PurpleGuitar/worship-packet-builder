@@ -241,14 +241,12 @@ def render_capo_chord_pdf(
     chordpro_filename: str,
     capo: int,
     config: Config,
-    expected_key: Optional[str] = None,
 ) -> str:
     """Render a guitar chart for playing with a capo on fret `capo`.
 
     The chart is transposed down `capo` semitones from the original key
     encoded in the filename suffix (e.g. '-Bb'), and gets a subtitle like
-    'Guitar: Capo 3 to Bb'. If `expected_key` is given and differs from the
-    calculated chart key, a warning is logged; the calculated key wins.
+    'Guitar: Capo 3 to Bb'.
 
     Returns the PDF path.
     """
@@ -266,16 +264,6 @@ def render_capo_chord_pdf(
         chart_key,
         original_key,
     )
-    if expected_key and expected_key != chart_key:
-        logging.warning(
-            "transpose_key '%s' for '%s' does not match calculated key '%s' "
-            "(original %s with capo %d); using calculated key",
-            expected_key,
-            chordpro_filename,
-            chart_key,
-            original_key,
-            capo,
-        )
     return render_chordpro_to_pdf(
         chordpro_filename,
         config.music_folder,
