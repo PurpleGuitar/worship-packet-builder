@@ -340,7 +340,7 @@ class EndToEndTest(TempFolderTestCase):
         write_file(self.music, "song-b-D.chordpro", SONG_B_CHORDPRO)
         write_file(self.music, "song-b-D.json", "{}")
         self.env = {
-            "WORSHIP_PACKET_SOURCE_FILE": self.source,
+            "WORSHIP_PACKET_SOURCE_PATH": self.source,
             "WORSHIP_PACKET_MUSIC_FOLDER": self.music,
             "WORSHIP_PACKET_OUTPUT_FOLDER": self.out,
             "WORSHIP_PACKET_CCLI_LICENSE_NUMBER": "12345",

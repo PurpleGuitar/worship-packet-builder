@@ -1,15 +1,21 @@
 """External runtime configuration helpers."""
 
 from dataclasses import dataclass
+from datetime import date
+from typing import List, Optional, Tuple
 import logging
 import os
+import re
+
+# Date at the start of a service file's name, e.g. "2026-12-20 WA Chapel.md"
+SERVICE_DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 @dataclass(frozen=True)
 class Config:
     """External configuration loaded from environment variables."""
 
-    source_file: str
+    source_file: str  # The service file, chosen from a folder if one was given
     source_file_basename_without_ext: str
     music_folder: str
     output_folder: str
@@ -28,16 +34,60 @@ class Config:
         return self.output_path(self.source_file_basename_without_ext + suffix)
 
 
-def load_external_config() -> Config:
-    """Load required external configuration from environment variables."""
+def find_next_service_file(folder: str, today: date) -> str:
+    """Return the path of the next service file in folder, on or after today.
 
-    # Worship packet source file
-    source_file = os.getenv("WORSHIP_PACKET_SOURCE_FILE")
-    if not source_file:
-        raise ValueError("WORSHIP_PACKET_SOURCE_FILE environment variable not set")
-    source_file_basename_without_ext, _ = os.path.splitext(
-        os.path.basename(source_file)
-    )
+    Service files are .md files whose names start with a YYYY-MM-DD date;
+    other files are ignored. Two services on the same date is an error.
+    """
+    upcoming: List[Tuple[date, str]] = []
+    for filename in os.listdir(folder):
+        date_match = SERVICE_DATE_PATTERN.match(filename)
+        if not date_match or not filename.endswith(".md"):
+            continue
+        if not os.path.isfile(os.path.join(folder, filename)):
+            continue
+        try:
+            service_date = date.fromisoformat(date_match.group())
+        except ValueError:
+            logging.warning("Skipping %s: not a valid date", filename)
+            continue
+        if service_date >= today:
+            upcoming.append((service_date, filename))
+
+    if not upcoming:
+        raise ValueError(f"No service files dated {today} or later in {folder}")
+    next_date = min(service_date for service_date, _ in upcoming)
+    next_filenames = sorted(name for d, name in upcoming if d == next_date)
+    if len(next_filenames) > 1:
+        raise ValueError(
+            f"More than one service on {next_date} in {folder}: "
+            + ", ".join(next_filenames)
+        )
+    source_file = os.path.join(folder, next_filenames[0])
+    logging.info("Using next service file: %s", source_file)
+    return source_file
+
+
+def load_external_config(today: Optional[date] = None) -> Config:
+    """Load required external configuration from environment variables.
+
+    WORSHIP_PACKET_SOURCE_PATH may be a service file, or a folder of service
+    files, in which case the next one on or after `today` (default: the
+    current date) is used.
+    """
+
+    # Worship packet source: a service file, or a folder of them
+    source_path = os.getenv("WORSHIP_PACKET_SOURCE_PATH")
+    if not source_path:
+        source_path = os.getenv("WORSHIP_PACKET_SOURCE_FILE")
+        if source_path:
+            logging.warning(
+                "WORSHIP_PACKET_SOURCE_FILE is deprecated; "
+                "rename it to WORSHIP_PACKET_SOURCE_PATH"
+            )
+    if not source_path:
+        raise ValueError("WORSHIP_PACKET_SOURCE_PATH environment variable not set")
 
     # Worship packet music folder (where chordpro files are located)
     music_folder = os.getenv("WORSHIP_PACKET_MUSIC_FOLDER")
@@ -55,6 +105,14 @@ def load_external_config() -> Config:
         raise ValueError(
             "WORSHIP_PACKET_CCLI_LICENSE_NUMBER environment variable not set"
         )
+
+    if os.path.isdir(source_path):
+        source_file = find_next_service_file(source_path, today or date.today())
+    else:
+        source_file = source_path
+    source_file_basename_without_ext, _ = os.path.splitext(
+        os.path.basename(source_file)
+    )
 
     config = Config(
         source_file=source_file,

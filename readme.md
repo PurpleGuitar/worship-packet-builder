@@ -81,10 +81,16 @@ The tool is configured entirely through environment variables:
 
 | Variable                             | Description                                                                  |
 |--------------------------------------|------------------------------------------------------------------------------|
-| `WORSHIP_PACKET_SOURCE_FILE`         | Path to the setlist Markdown file.                                           |
+| `WORSHIP_PACKET_SOURCE_PATH`         | Setlist Markdown file, or a folder of them (see below).                      |
 | `WORSHIP_PACKET_MUSIC_FOLDER`        | Folder containing song files, ChordPro files, configs, and `template.pptx`.  |
 | `WORSHIP_PACKET_OUTPUT_FOLDER`       | Folder where generated PDFs, Markdown, and slides are written.               |
 | `WORSHIP_PACKET_CCLI_LICENSE_NUMBER` | Your church's CCLI license number, substituted into chord charts and lyrics. |
+
+If `WORSHIP_PACKET_SOURCE_PATH` is a folder, the tool uses the next
+service on or after today. Service files are the `.md` files whose names
+start with a date, e.g. `2026-12-20 WA Chapel.md`; other files in the
+folder are ignored. Two services on the same date is an error. The
+older name `WORSHIP_PACKET_SOURCE_FILE` still works, with a warning.
 
 ChordPro files must contain the placeholder
 `CCLI License # %{ccli_license}`, which is replaced with the configured
