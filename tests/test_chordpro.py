@@ -1,14 +1,13 @@
 """Tests for chordpro.py."""
 
 # Standard imports
-from typing import Any, List
+from typing import List
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 import os
 
 # Project imports
 import chordpro
-from config import Config
 from tests.helpers import TempFolderTestCase, completed, make_config, write_file
 
 
@@ -18,7 +17,7 @@ class ChordProFileTest(TempFolderTestCase):
     def load(self, text: str) -> chordpro.ChordProFile:
         """Write text to a ChordPro file and parse it."""
         filepath = write_file(self.folder, "song-G.chordpro", text)
-        return chordpro.ChordProFile(filepath, "12345")
+        return chordpro.ChordProFile.load(filepath, "12345")
 
     def test_missing_ccli_placeholder_raises(self) -> None:
         """A file without the CCLI placeholder is rejected."""
@@ -27,18 +26,8 @@ class ChordProFileTest(TempFolderTestCase):
 
     def test_missing_file_raises(self) -> None:
         """A missing file raises FileNotFoundError."""
-        with self.assertLogs(level="ERROR"), self.assertRaises(FileNotFoundError):
-            chordpro.ChordProFile(os.path.join(self.folder, "nope.chordpro"), "1")
-
-    def test_title(self) -> None:
-        """Title comes from the {title: ...} directive."""
-        song = self.load("{title: Amazing Grace}\nCCLI License # %{ccli_license}\n")
-        self.assertEqual(song.title, "Amazing Grace")
-
-    def test_title_absent(self) -> None:
-        """Title is empty when there is no title directive."""
-        song = self.load("CCLI License # %{ccli_license}\n")
-        self.assertEqual(song.title, "")
+        with self.assertRaises(FileNotFoundError):
+            chordpro.ChordProFile.load(os.path.join(self.folder, "nope.chordpro"), "1")
 
     def test_lyrics(self) -> None:
         """Chords, directives and comments are stripped; CCLI is substituted."""
@@ -143,116 +132,68 @@ class ExtractKeyTest(TestCase):
         self.assertIsNone(chordpro.extract_key_from_chordpro_path("song-Am.chordpro"))
 
 
-@patch("chordpro.subprocess.run", return_value=completed())
-class CallChordProTest(TestCase):
-    """Tests for call_chordpro argument construction."""
+@patch("tools.subprocess.run", return_value=completed())
+class RenderChordProToPdfTest(TempFolderTestCase):
+    """Tests for render_chordpro_to_pdf."""
 
-    def call(self, mock_run: MagicMock, **kwargs: Any) -> List[str]:
-        """Call call_chordpro with defaults and return the command line."""
-        args: dict[str, Any] = {
-            "default_config_filepath": "/m/default.json",
-            "custom_config_filepath": "",
-            "pdf_filepath": "/o/out.pdf",
-            "chordpro_filepath": "/m/song-Bb.chordpro",
-            "ccli_license_number": "123",
-        }
-        args.update(kwargs)
-        chordpro.call_chordpro(**args)
+    def render(self, mock_run: MagicMock, filename: str, capo: int = 0) -> List[str]:
+        """Render filename with output to /out; check and return the command."""
+        pdf = chordpro.render_chordpro_to_pdf(
+            filename, make_config(self.folder, "/out"), capo
+        )
         command: List[str] = mock_run.call_args.args[0]
+        self.assertEqual(command[-3:-1], ["--output", pdf])
         return command
 
     def test_command_line(self, mock_run: MagicMock) -> None:
-        """Command line with no custom config or extra arguments."""
+        """Without a capo or custom config, the PDF keeps the source basename."""
         self.assertEqual(
-            self.call(mock_run),
+            self.render(mock_run, "song-G.chordpro"),
             [
                 "chordpro",
                 "--config",
-                "/m/default.json",
+                os.path.join(self.folder, "chordpro-config-default.json"),
                 "--page-size",
                 "letter",
                 "--meta=ccli_license=123",
                 "--output",
-                "/o/out.pdf",
-                "/m/song-Bb.chordpro",
+                "/out/song-G.pdf",
+                os.path.join(self.folder, "song-G.chordpro"),
             ],
         )
 
-    def test_custom_config(self, mock_run: MagicMock) -> None:
-        """A custom config is passed as a second --config."""
-        command = self.call(mock_run, custom_config_filepath="/m/song-Bb.json")
-        self.assertEqual(
-            command[:5],
-            ["chordpro", "--config", "/m/default.json", "--config", "/m/song-Bb.json"],
-        )
+    def test_custom_config_used_when_present(self, mock_run: MagicMock) -> None:
+        """A <basename>.json next to the song is passed as a second --config."""
+        custom = write_file(self.folder, "song-G.json", "{}")
+        command = self.render(mock_run, "song-G.chordpro")
+        self.assertEqual(command[3:5], ["--config", custom])
 
-    def test_extra_args_before_output(self, mock_run: MagicMock) -> None:
-        """Extra arguments go after the metadata and before --output."""
-        command = self.call(mock_run, extra_args=["--transpose", "-3"])
+    def test_capo_chart(self, mock_run: MagicMock) -> None:
+        """A capo chart is transposed down, named for its key, and subtitled."""
+        command = self.render(mock_run, "song-Bb.chordpro", 3)
         self.assertEqual(
-            command[-6:],
+            command[-7:],
             [
                 "--meta=ccli_license=123",
                 "--transpose",
                 "-3",
+                "--meta=subtitle=Guitar: Capo 3 to Bb",
                 "--output",
-                "/o/out.pdf",
-                "/m/song-Bb.chordpro",
+                "/out/song-G.pdf",
+                os.path.join(self.folder, "song-Bb.chordpro"),
             ],
-        )
-
-    def test_failure_raises(self, mock_run: MagicMock) -> None:
-        """A non-zero exit code raises RuntimeError."""
-        mock_run.return_value = completed(returncode=2, stderr="boom")
-        with self.assertLogs(level="ERROR"), self.assertRaises(RuntimeError):
-            self.call(mock_run)
-
-
-@patch("chordpro.subprocess.run", return_value=completed())
-class RenderChordProToPdfTest(TempFolderTestCase):
-    """Tests for render_chordpro_to_pdf and render_capo_chord_pdf."""
-
-    def config(self) -> Config:
-        """Build a Config pointing at the temp folder."""
-        return make_config(self.folder, "/out")
-
-    def test_pdf_path_and_default_config(self, mock_run: MagicMock) -> None:
-        """Untransposed PDF keeps the source basename; no custom config."""
-        pdf = chordpro.render_chordpro_to_pdf(
-            "song-G.chordpro", self.folder, "/out", "1"
-        )
-        self.assertEqual(pdf, "/out/song-G.pdf")
-        command = mock_run.call_args.args[0]
-        self.assertEqual(
-            command[1:3],
-            ["--config", os.path.join(self.folder, "chordpro-config-default.json")],
-        )
-        self.assertEqual(command.count("--config"), 1)
-
-    def test_custom_config_used_when_present(self, mock_run: MagicMock) -> None:
-        """A <basename>.json next to the song is passed as a custom config."""
-        custom = write_file(self.folder, "song-G.json", "{}")
-        chordpro.render_chordpro_to_pdf("song-G.chordpro", self.folder, "/out", "1")
-        self.assertIn(custom, mock_run.call_args.args[0])
-
-    def test_capo_chart(self, mock_run: MagicMock) -> None:
-        """A capo chart is transposed down, named for its key, and subtitled."""
-        result = chordpro.render_capo_chord_pdf("song-Bb.chordpro", 3, self.config())
-        self.assertEqual(result, "/out/song-G.pdf")
-        command = mock_run.call_args.args[0]
-        self.assertEqual(
-            command[-6:-3],
-            ["--transpose", "-3", "--meta=subtitle=Guitar: Capo 3 to Bb"],
         )
 
     def test_capo_chart_uses_flat_key_names(self, mock_run: MagicMock) -> None:
         """Chart keys reached by transposing down are spelled with flats."""
-        result = chordpro.render_capo_chord_pdf("song-E.chordpro", 1, self.config())
-        self.assertEqual(result, "/out/song-Eb.pdf")
-        self.assertIn("--meta=subtitle=Guitar: Capo 1 to E", mock_run.call_args.args[0])
+        command = self.render(mock_run, "song-E.chordpro", 1)
+        self.assertIn("/out/song-Eb.pdf", command)
+        self.assertIn("--meta=subtitle=Guitar: Capo 1 to E", command)
 
     def test_capo_chart_requires_key_suffix(self, mock_run: MagicMock) -> None:
         """A capo chart for a file with no key suffix raises ValueError."""
         with self.assertRaises(ValueError):
-            chordpro.render_capo_chord_pdf("song.chordpro", 2, self.config())
+            chordpro.render_chordpro_to_pdf(
+                "song.chordpro", make_config(self.folder, "/out"), 2
+            )
         mock_run.assert_not_called()

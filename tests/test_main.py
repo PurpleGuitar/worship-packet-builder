@@ -157,34 +157,69 @@ class ConvertLyricsToSlidesTest(TestCase):
         )
 
 
-class ProcessSongTest(TempFolderTestCase):
-    """Tests for process_song input validation."""
+class LoadSongTest(TempFolderTestCase):
+    """Tests for load_song."""
 
     def config(self) -> Config:
         """Build a Config pointing at the temp folder."""
         return make_config(self.folder, self.folder)
 
+    def test_loads_song(self) -> None:
+        """Frontmatter fields are read into a Song."""
+        write_file(
+            self.folder,
+            "Song A.md",
+            '---\nchordpro: "[[a-Bb.chordpro]]"\ncapo: 3\nnum_lines_per_slide: 2\n---\n',
+        )
+        self.assertEqual(
+            main.load_song("[[Song A]]", self.config()),
+            main.Song(
+                name="Song A",
+                chordpro_filename="a-Bb.chordpro",
+                capo=3,
+                num_lines_per_slide=2,
+            ),
+        )
+
+    def test_defaults(self) -> None:
+        """A plain chordpro filename, no capo, and 4 lines per slide by default."""
+        write_file(self.folder, "Song A.md", "---\nchordpro: a-G.chordpro\n---\n")
+        self.assertEqual(
+            main.load_song("[[Song A]]", self.config()),
+            main.Song("Song A", "a-G.chordpro", capo=0, num_lines_per_slide=4),
+        )
+
     def test_song_name_must_be_wikilink(self) -> None:
         """A song name not in [[...]] form raises ValueError."""
-        with self.assertRaises(ValueError):
-            main.process_song("Song A", self.config())
+        for link in ("Song A", "[[Song A]] extra", "[[]]"):
+            with self.subTest(link=link), self.assertRaises(ValueError):
+                main.load_song(link, self.config())
 
-    def test_song_name_with_trailing_text(self) -> None:
-        """Text after the closing ]] is rejected."""
-        with self.assertRaises(ValueError):
-            main.process_song("[[Song A]] extra", self.config())
+    def test_unquoted_yaml_link(self) -> None:
+        """An unquoted [[link]] (parsed by YAML as a list) raises ValueError."""
+        with self.assertRaisesRegex(ValueError, "quoted"):
+            main.load_song([["Song A"]], self.config())
+
+    def test_missing_song_file(self) -> None:
+        """A song with no Markdown file raises FileNotFoundError."""
+        with self.assertRaises(FileNotFoundError):
+            main.load_song("[[Song A]]", self.config())
 
     def test_missing_chordpro_key(self) -> None:
         """A song with no chordpro in its frontmatter raises ValueError."""
         write_file(self.folder, "Song A.md", "---\ncapo: 2\n---\n")
         with self.assertRaises(ValueError):
-            main.process_song("[[Song A]]", self.config())
+            main.load_song("[[Song A]]", self.config())
+
+
+class ProcessSongTest(TempFolderTestCase):
+    """Tests for process_song."""
 
     def test_missing_chordpro_file(self) -> None:
-        """A chordpro link to a file that does not exist raises."""
-        write_file(self.folder, "Song A.md", "---\nchordpro: x-G.chordpro\n---\n")
+        """A song whose ChordPro file does not exist raises FileNotFoundError."""
+        song = main.Song("Song A", "x-G.chordpro", capo=0, num_lines_per_slide=4)
         with self.assertRaises(FileNotFoundError):
-            main.process_song("[[Song A]]", self.config())
+            main.process_song(song, make_config(self.folder, self.folder))
 
 
 SONG_A_CHORDPRO = """\

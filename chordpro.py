@@ -1,14 +1,15 @@
-"""ChordPro rendering and parsing: PDF generation, transposition, lyric extraction."""
+"""ChordPro parsing and rendering: lyrics, section order, chord-chart PDFs."""
 
 # Standard imports
-from typing import List, Optional, Sequence
+from dataclasses import dataclass
+from typing import List, Optional
 import logging
 import os
 import re
-import subprocess
 
 # Project imports
 from config import Config
+from tools import run_tool
 
 # Constants
 CHORDPRO_CONFIG_DEFAULT_FILENAME = "chordpro-config-default.json"
@@ -16,94 +17,92 @@ CHROMATIC_SHARPS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", 
 CHROMATIC_FLATS = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
 IGNORE_SECTIONS = ["Intro", "Interlude", "Instrumental", "Turnaround", "Outro"]
 CCLI_LICENSE_PLACEHOLDER = "CCLI License # %{ccli_license}"
+TITLE_DIRECTIVE = "{title:"
+# Key suffix at the end of a ChordPro filename without extension, e.g. "song-Bb"
+KEY_SUFFIX_PATTERN = re.compile(r"-([A-G][#b]?)$")
+# Repeat marker in lyrics, e.g. "(PLAY 3 TIMES)"
+REPEAT_PATTERN = re.compile(r"\(PLAY\s+(\d+)\s+TIMES\)", re.IGNORECASE)
 
 
+@dataclass(frozen=True)
 class ChordProFile:
-    """A .chordpro file with its raw text and extracted metadata."""
+    """The lyrics and section order extracted from a .chordpro file."""
 
-    def __init__(self, path: str, ccli_license_number: str) -> None:
-        self.path = path
-        self.ccli_license_number = ccli_license_number
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                self.text = f.read()
-        except Exception as e:
-            logging.error("Failed to read ChordPro file %s: %s", self.path, e)
-            raise
-        if CCLI_LICENSE_PLACEHOLDER not in self.text:
+    lyrics: str
+    sections: List[str]
+
+    @classmethod
+    def load(cls, path: str, ccli_license_number: str) -> "ChordProFile":
+        """Read and parse a .chordpro file, substituting the CCLI license number."""
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+        if CCLI_LICENSE_PLACEHOLDER not in text:
             raise ValueError(
-                f"ChordPro file {self.path} is missing CCLI license number placeholder: '{CCLI_LICENSE_PLACEHOLDER}'"
+                f"ChordPro file {path} is missing the CCLI license placeholder "
+                f"'{CCLI_LICENSE_PLACEHOLDER}'"
             )
-        self.title = self._extract_title()
-        self.lyrics = self._extract_lyrics()
-        self.sections = self._extract_sections()
+        return cls(
+            lyrics=extract_lyrics(text, ccli_license_number),
+            sections=extract_sections(text),
+        )
 
-    def _extract_title(self) -> str:
-        """Extract the title from a `{title: ...}` directive, or empty if absent."""
-        for line in self.text.splitlines():
-            if line.startswith("{title:"):
-                return line[len("{title:") :].strip().rstrip("}")
-        return ""
 
-    def _extract_lyrics(self) -> str:
-        """Extract lyrics, removing chord annotations."""
-        lyrics_lines: List[str] = []
-        last_line = ""
-        for line in self.text.splitlines():
-            # Special: if it's a title directive, write header and continue
-            if line.startswith("{title:"):
-                title = line[len("{title:") :].strip().rstrip("}")
-                lyrics_lines.append(f"# {title}")
-                lyrics_lines.append("")  # Blank line after title
-                last_line = ""
-                continue
-            # Ignore comment lines starting with #
-            if line.startswith("#"):
-                continue
-            # Substitute the CCLI license metadata before directives are stripped,
-            # mirroring chordpro's `--meta=ccli_license=...` substitution for the PDF.
-            line = line.replace("%{ccli_license}", self.ccli_license_number)
-            # Replace instrumentals with (Instrumental)
-            if re.match(r".*comment.*instrumental.*", line, re.IGNORECASE):
-                line = "(Instrumental)"
-            # Strip directives enclosed in {}
-            line = re.sub(r"\{.*?\}", "", line)
-            # Remove chord annotations enclosed in []
-            line = re.sub(r"\[.*?\]", "", line)
-            # Collapse multiple spaces into a single space
-            line = re.sub(r"\s+", " ", line)
-            # Remove hyphenations " - "
-            line = line.replace(" - ", "")
-            # Strip leading/trailing whitespace
-            line = line.strip()
-            # If this line is blank and the last line was blank, skip it
-            if not line and not last_line:
-                continue
-            last_line = line
-            lyrics_lines.append(line)
-        return "\n".join(lyrics_lines)
+def extract_lyrics(text: str, ccli_license_number: str) -> str:
+    """Extract lyrics as Markdown: title heading, no chords, directives or comments."""
+    lyrics_lines: List[str] = []
+    last_line = ""
+    for line in text.splitlines():
+        # Title directive becomes a heading followed by a blank line
+        if line.startswith(TITLE_DIRECTIVE):
+            title = line[len(TITLE_DIRECTIVE) :].strip().rstrip("}")
+            lyrics_lines.extend([f"# {title}", ""])
+            last_line = ""
+            continue
+        # Ignore comment lines starting with #
+        if line.startswith("#"):
+            continue
+        # Substitute the CCLI license metadata before directives are stripped,
+        # mirroring chordpro's `--meta=ccli_license=...` substitution for the PDF.
+        line = line.replace("%{ccli_license}", ccli_license_number)
+        # Replace instrumentals with (Instrumental)
+        if re.match(r".*comment.*instrumental.*", line, re.IGNORECASE):
+            line = "(Instrumental)"
+        # Strip directives enclosed in {}
+        line = re.sub(r"\{.*?\}", "", line)
+        # Remove chord annotations enclosed in []
+        line = re.sub(r"\[.*?\]", "", line)
+        # Collapse multiple spaces into a single space
+        line = re.sub(r"\s+", " ", line)
+        # Remove hyphenations " - "
+        line = line.replace(" - ", "")
+        # Strip leading/trailing whitespace
+        line = line.strip()
+        # If this line is blank and the last line was blank, skip it
+        if not line and not last_line:
+            continue
+        last_line = line
+        lyrics_lines.append(line)
+    return "\n".join(lyrics_lines)
 
-    def _extract_sections(self) -> List[str]:
-        """Extract section names."""
-        sections: List[str] = []
-        for line in self.text.splitlines():
-            # Check for "{comment: SectionName}" directive
-            section_match = re.match(r"\{comment:\s*(.+?)\s*\}", line, re.IGNORECASE)
-            if section_match:
-                section_name = section_match.group(1)
-                # Ignore comments after the " - "
-                section_name = section_name.split(" - ")[0].strip()
-                # Ignore sections in the ignore list
-                if section_name in IGNORE_SECTIONS:
-                    continue
-                sections.append(section_name)
-            # If line contains "(PLAY x TIMES)" extract the number of repeats
-            play_match = re.search(r"\(PLAY\s+(\d+)\s+TIMES\)", line, re.IGNORECASE)
-            if play_match:
-                repeats = int(play_match.group(1))
-                if sections:
-                    sections[-1] = f"{sections[-1]} (x{repeats})"
-        return sections
+
+def extract_sections(text: str) -> List[str]:
+    """Extract the section order from `{comment: ...}` directives.
+
+    Notes after ' - ' and sections in IGNORE_SECTIONS are dropped, and a
+    repeat marker like '(PLAY 2 TIMES)' adds ' (x2)' to the previous section.
+    """
+    sections: List[str] = []
+    for line in text.splitlines():
+        section_match = re.match(r"\{comment:\s*(.+?)\s*\}", line, re.IGNORECASE)
+        if section_match:
+            section_name = section_match.group(1).split(" - ")[0].strip()
+            if section_name in IGNORE_SECTIONS:
+                continue
+            sections.append(section_name)
+        repeat_match = REPEAT_PATTERN.search(line)
+        if repeat_match and sections:
+            sections[-1] = f"{sections[-1]} (x{repeat_match.group(1)})"
+    return sections
 
 
 def transpose_key_by_semitones(original_key: str, semitones: int) -> str:
@@ -124,155 +123,58 @@ def transpose_key_by_semitones(original_key: str, semitones: int) -> str:
 
 def extract_key_from_chordpro_path(chordpro_filepath: str) -> Optional[str]:
     """Extract trailing key suffix from a chordpro filename, e.g. song-Bb."""
-    chordpro_basename_without_ext, _ = os.path.splitext(
-        os.path.basename(chordpro_filepath)
-    )
-    key_match = re.search(r"-([A-G][#b]?)$", chordpro_basename_without_ext)
-    if not key_match:
-        return None
-    return key_match.group(1)
-
-
-def call_chordpro(
-    default_config_filepath: str,
-    custom_config_filepath: str,
-    pdf_filepath: str,
-    chordpro_filepath: str,
-    ccli_license_number: str,
-    extra_args: Sequence[str] = (),
-) -> None:
-    """Invoke chordpro with the given parameters"""
-    # Create command line to process chordpro file
-    chordpro_args: List[str] = [
-        "chordpro",
-        "--config",
-        default_config_filepath,
-    ]
-    if custom_config_filepath != "":
-        chordpro_args.extend(["--config", custom_config_filepath])
-    chordpro_args.extend(
-        [
-            "--page-size",
-            "letter",
-            "--meta=ccli_license=" + ccli_license_number,
-            *extra_args,
-            "--output",
-            pdf_filepath,
-            chordpro_filepath,
-        ]
-    )
-
-    # Invoke chordpro program
-    logging.debug("Running chordpro: %s", " ".join(chordpro_args))
-    result = subprocess.run(chordpro_args, capture_output=True, text=True, check=False)
-    if result.returncode != 0:
-        logging.error("chordpro failed with return code %d", result.returncode)
-        logging.error("stdout: %s", result.stdout)
-        logging.error("stderr: %s", result.stderr)
-        raise RuntimeError(f"chordpro failed with return code {result.returncode}")
-    if result.stdout:
-        logging.info("chordpro output: %s", result.stdout)
+    basename_without_ext, _ = os.path.splitext(os.path.basename(chordpro_filepath))
+    key_match = KEY_SUFFIX_PATTERN.search(basename_without_ext)
+    return key_match.group(1) if key_match else None
 
 
 def render_chordpro_to_pdf(
-    chordpro_filename: str,
-    music_folder: str,
-    output_folder: str,
-    ccli_license_number: str,
-    extra_args: Sequence[str] = (),
-    pdf_key: str = "",
+    chordpro_filename: str, config: Config, capo: int = 0
 ) -> str:
-    """
-    Process a single song entry.
-    """
+    """Render a ChordPro file from the music folder to a PDF in the output folder.
 
-    chordpro_filepath = os.path.join(music_folder, chordpro_filename)
-    chordpro_basename = os.path.basename(chordpro_filepath)
-    chordpro_basename_without_ext, _ = os.path.splitext(chordpro_basename)
-    chordpro_basename_without_ext_and_chord = re.sub(
-        r"-[A-G][#b]?$", "", chordpro_basename_without_ext
-    )
-
-    # Get default config file.
-    default_config_filepath = os.path.join(
-        music_folder, CHORDPRO_CONFIG_DEFAULT_FILENAME
-    )
-    logging.debug("Default config filepath: %s", default_config_filepath)
-
-    # Get custom config file.
-    chordpro_custom_config_basename = chordpro_basename_without_ext + ".json"
-    chordpro_custom_config_filepath = os.path.join(
-        music_folder, chordpro_custom_config_basename
-    )
-    if os.path.isfile(chordpro_custom_config_filepath):
-        logging.debug("Found custom config file: %s", chordpro_custom_config_filepath)
-        config_filepath = chordpro_custom_config_filepath
-    else:
-        config_filepath = ""
-
-    # Get PDF filepath
-    logging.debug("output_folder: %s", output_folder)
-    if pdf_key:
-        pdf_filepath = os.path.join(
-            output_folder,
-            chordpro_basename_without_ext_and_chord + f"-{pdf_key}" + ".pdf",
-        )
-    else:
-        pdf_filepath = os.path.join(
-            output_folder, chordpro_basename_without_ext + ".pdf"
-        )
-    logging.debug("PDF filepath: %s", pdf_filepath)
-
-    # Call chordpro to generate PDF
-    call_chordpro(
-        default_config_filepath,
-        config_filepath,
-        pdf_filepath,
-        chordpro_filepath,
-        ccli_license_number,
-        extra_args,
-    )
-
-    # Return PDF filename.
-    return pdf_filepath
-
-
-def render_capo_chord_pdf(
-    chordpro_filename: str,
-    capo: int,
-    config: Config,
-) -> str:
-    """Render a guitar chart for playing with a capo on fret `capo`.
-
-    The chart is transposed down `capo` semitones from the original key
-    encoded in the filename suffix (e.g. '-Bb'), and gets a subtitle like
-    'Guitar: Capo 3 to Bb'.
+    The chart uses chordpro-config-default.json plus <song basename>.json if
+    it exists. With a capo, the chart is transposed down `capo` semitones from
+    the original key in the filename suffix, named for the new key, and
+    subtitled: 'song-Bb' with capo 3 gives 'song-G.pdf', 'Guitar: Capo 3 to Bb'.
 
     Returns the PDF path.
     """
-    original_key = extract_key_from_chordpro_path(chordpro_filename)
-    if not original_key:
-        raise ValueError(
-            f"Cannot make a capo chart for '{chordpro_filename}': "
-            "filename does not end with a key suffix like '-G' or '-Bb'."
+    basename_without_ext, _ = os.path.splitext(os.path.basename(chordpro_filename))
+    args = ["chordpro", "--config", config.music_path(CHORDPRO_CONFIG_DEFAULT_FILENAME)]
+    custom_config_filepath = config.music_path(basename_without_ext + ".json")
+    if os.path.isfile(custom_config_filepath):
+        logging.debug("Found custom config file: %s", custom_config_filepath)
+        args.extend(["--config", custom_config_filepath])
+    args.extend(
+        ["--page-size", "letter", f"--meta=ccli_license={config.ccli_license_number}"]
+    )
+
+    pdf_basename = basename_without_ext
+    if capo:
+        original_key = extract_key_from_chordpro_path(chordpro_filename)
+        if not original_key:
+            raise ValueError(
+                f"Cannot make a capo chart for '{chordpro_filename}': "
+                "filename does not end with a key suffix like '-G' or '-Bb'."
+            )
+        chart_key = transpose_key_by_semitones(original_key, -capo)
+        logging.debug(
+            "Capo %d chart for '%s': %s shapes sound in %s",
+            capo,
+            chordpro_filename,
+            chart_key,
+            original_key,
         )
-    chart_key = transpose_key_by_semitones(original_key, -capo)
-    logging.debug(
-        "Capo %d chart for '%s': %s shapes sound in %s",
-        capo,
-        chordpro_filename,
-        chart_key,
-        original_key,
-    )
-    return render_chordpro_to_pdf(
-        chordpro_filename,
-        config.music_folder,
-        config.output_folder,
-        config.ccli_license_number,
-        extra_args=[
-            "--transpose",
-            str(-capo),
-            f"--meta=subtitle=Guitar: Capo {capo} to {original_key}",
-        ],
-        pdf_key=chart_key,
-    )
+        args.extend(
+            [
+                "--transpose",
+                str(-capo),
+                f"--meta=subtitle=Guitar: Capo {capo} to {original_key}",
+            ]
+        )
+        pdf_basename = KEY_SUFFIX_PATTERN.sub(f"-{chart_key}", basename_without_ext)
+
+    pdf_filepath = config.output_path(pdf_basename + ".pdf")
+    run_tool([*args, "--output", pdf_filepath, config.music_path(chordpro_filename)])
+    return pdf_filepath

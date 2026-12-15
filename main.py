@@ -2,36 +2,55 @@
 
 # Standard imports
 from argparse import ArgumentParser, Namespace
-from dataclasses import dataclass, field
-from typing import Any, Dict, List
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
 import logging
 import os
 import re
-import subprocess
 import sys
 
 # Library imports
 import yaml
 
 # Project imports
-from chordpro import (
-    ChordProFile,
-    render_chordpro_to_pdf,
-    render_capo_chord_pdf,
-)
+from chordpro import REPEAT_PATTERN, ChordProFile, render_chordpro_to_pdf
 from config import Config, load_external_config
+from tools import run_tool
+
+# Constants
+DEFAULT_LINES_PER_SLIDE = 4
+SLIDES_TEMPLATE_FILENAME = "template.pptx"
+SLIDE_BREAK = "\n---\n"
+INSTRUMENTAL_SLIDE = "\n::: notes\n(blank slide)\n:::\n\n---\n"
+# Obsidian-style link, e.g. "[[Amazing Grace]]"
+WIKILINK_PATTERN = re.compile(r"\[\[(.+)\]\]")
 
 
-@dataclass
-class SongInfo:
-    """Aggregated output file paths produced by processing one or more songs."""
+@dataclass(frozen=True)
+class Song:
+    """A song in the setlist, as described by its Markdown file's frontmatter."""
 
-    chords_pdf_filepaths: List[str] = field(default_factory=list)
-    non_capo_chords_pdf_filepaths: List[str] = field(default_factory=list)
-    guitarist_chords_pdf_filepaths: List[str] = field(default_factory=list)
-    lyrics_filepaths: List[str] = field(default_factory=list)
-    slides_filepaths: List[str] = field(default_factory=list)
-    sections: str = ""
+    name: str
+    chordpro_filename: str
+    capo: int
+    num_lines_per_slide: int
+
+
+@dataclass(frozen=True)
+class SongOutputs:
+    """The files generated for one song."""
+
+    name: str
+    chords_pdf: str
+    capo_chords_pdf: Optional[str]
+    lyrics_md: str
+    slides_md: str
+    sections: List[str]
+
+    @property
+    def guitar_chords_pdf(self) -> str:
+        """The capo chart if there is one, else the original chart."""
+        return self.capo_chords_pdf or self.chords_pdf
 
 
 def parse_args() -> Namespace:  # pragma: no cover
@@ -49,12 +68,6 @@ def parse_args() -> Namespace:  # pragma: no cover
 
 def setup_logging(trace: bool) -> None:  # pragma: no cover
     """Setup logging for script."""
-    # read logging level from args
-    if trace:
-        logging_level = logging.DEBUG
-    else:
-        logging_level = logging.WARNING
-    # Set up logging format
     logging.basicConfig(
         format=(
             # Timestamp
@@ -66,7 +79,7 @@ def setup_logging(trace: bool) -> None:  # pragma: no cover
             # message
             "%(message)s"
         ),
-        level=logging_level,
+        level=logging.DEBUG if trace else logging.WARNING,
     )
 
 
@@ -96,230 +109,6 @@ def read_markdown_frontmatter(filepath: str) -> Dict[str, Any]:
     logging.debug("Parsed frontmatter: %s", frontmatter)
 
     return frontmatter
-
-
-def convert_lyrics_to_slides(lyrics_text: str, num_lines_per_slide: int) -> str:
-    """Convert plain lyrics text to Markdown format."""
-    markdown_lines: List[str] = []
-    slide_lines: List[str] = []
-    section_lines: List[str] = []
-    for line in lyrics_text.splitlines():
-
-        # Blank line
-        if line.strip() == "":
-            if slide_lines:
-                # There are lyrics on current slide -- add a slide break
-                markdown_lines.append("\n---\n")
-                slide_lines = []
-                section_lines = []
-            # Either way, skip blank line
-            continue
-
-        # CCLI footer -- don't line break
-        if "ccli" in line.lower() or "©" in line:
-            markdown_lines.append(line + "  ")
-            slide_lines.append(line)
-            section_lines.append(line)
-            continue
-
-        # Repeat directives: If the line reads something like "(PLAY 3 TIMES)"
-        # which means we should repeat the previous section twice.
-        repeat_match = re.match(r"\(PLAY (\d+) TIMES\)", line.strip().upper())
-        if repeat_match:
-            repeat_count = int(repeat_match.group(1))
-            for _ in range(repeat_count - 1):
-                markdown_lines.append("\n---\n")
-                markdown_lines.extend(section_lines)
-            continue
-
-        # # HACKY HACK HACK - maybe we don't need this anymore?
-        # if line == "There's no god like Jehovah":
-        #     markdown_lines.append(line + "  ")
-        #     slide_lines.append(line + "  ")
-        #     section_lines.append(line + "  ")
-        #     continue
-
-        # If line contains a semicolon, split into two lines
-        if ";" in line:
-            parts = line.split(";")
-            line = "  \n".join(part.strip() for part in parts)
-
-        # If line is "(Instrumental)", replace it with a slide break,
-        # since it's usually a cue to play without singing
-        if line.strip() == "(Instrumental)":
-            markdown_lines.append("\n::: notes\n(blank slide)\n:::\n\n---\n")
-            continue
-
-        # Regular lyric, but there are already max number of lines on the slide
-        if len(slide_lines) >= num_lines_per_slide:
-            markdown_lines.append("\n---\n")
-            markdown_lines.append(line + "  ")
-            slide_lines = [line + "  "]
-            section_lines.append("\n---\n")
-            section_lines.append(line + "  ")
-            continue
-
-        # Normal lyric line
-        markdown_lines.append(line + "  ")
-        slide_lines.append(line + "  ")
-        section_lines.append(line + "  ")
-
-    markdown_text = "\n".join(markdown_lines)
-    return markdown_text
-
-
-def render_lyrics_to_markdown_text_file(
-    song_filename: str, chordpro_file: ChordProFile, output_folder: str
-) -> str:
-    """
-    Render lyrics from a ChordPro file to a Markdown file.
-    """
-    lyrics_md_filepath = os.path.join(
-        output_folder,
-        os.path.splitext(song_filename)[0] + "-lyrics.md",
-    )
-    with open(lyrics_md_filepath, "w", encoding="utf-8") as f:
-        f.write(chordpro_file.lyrics)
-    logging.debug("Wrote lyrics to Markdown text file: %s", lyrics_md_filepath)
-    return lyrics_md_filepath
-
-
-def render_lyrics_to_markdown_slides_file(
-    song_filename: str,
-    chordpro_file: ChordProFile,
-    output_folder: str,
-    num_lines_per_slide: int,
-) -> str:
-    """
-    Render lyrics from a ChordPro file to a Markdown slides file.
-    """
-    slides_markdown = convert_lyrics_to_slides(
-        chordpro_file.lyrics, num_lines_per_slide
-    )
-    slides_md_filepath = os.path.join(
-        output_folder,
-        os.path.splitext(song_filename)[0] + "-slides.md",
-    )
-    with open(slides_md_filepath, "w", encoding="utf-8") as f:
-        f.write(slides_markdown)
-    logging.debug("Wrote slides markdown file: %s", slides_md_filepath)
-    return slides_md_filepath
-
-
-def call_pdfunite(
-    pdf_filenames: List[str], source_file_basename_without_ext: str, output_folder: str
-) -> None:
-    """Invoke pdfunite to combine PDF files"""
-    pdfunite_args: List[str] = ["pdfunite"]
-    pdfunite_args.extend(pdf_filenames)
-    pdfunite_args.append(
-        os.path.join(
-            output_folder, source_file_basename_without_ext + "-worship-music.pdf"
-        )
-    )
-    logging.debug("Running pdfunite: %s", " ".join(pdfunite_args))
-    result = subprocess.run(pdfunite_args, capture_output=True, text=True, check=False)
-    if result.returncode != 0:
-        logging.error("pdfunite failed with return code %d", result.returncode)
-        logging.error("stdout: %s", result.stdout)
-        logging.error("stderr: %s", result.stderr)
-        raise RuntimeError(f"pdfunite failed with return code {result.returncode}")
-    if result.stdout:
-        logging.info("pdfunite output: %s", result.stdout)
-
-
-def call_pandoc_slides(
-    final_slides_md_filepath: str, music_folder: str, output_folder: str
-) -> None:
-    """Invoke pandoc to convert markdown slides to PPTX"""
-    slides_basename_without_ext, _ = os.path.splitext(
-        os.path.basename(final_slides_md_filepath)
-    )
-    pandoc_args: List[str] = [
-        "pandoc",
-        final_slides_md_filepath,
-        "--from",
-        "markdown",
-        "--output",
-        os.path.join(output_folder, slides_basename_without_ext + ".pptx"),
-        "--reference-doc",
-        os.path.join(music_folder, "template.pptx"),
-    ]
-    logging.debug("Running pandoc: %s", " ".join(pandoc_args))
-    result = subprocess.run(pandoc_args, capture_output=True, text=True, check=False)
-    if result.returncode != 0:
-        logging.error("pandoc failed with return code %d", result.returncode)
-        logging.error("stdout: %s", result.stdout)
-        logging.error("stderr: %s", result.stderr)
-        raise RuntimeError(f"pandoc failed with return code {result.returncode}")
-    if result.stdout:
-        logging.info("pandoc output: %s", result.stdout)
-
-
-def combine_lyrics_files(lyrics_filepaths: List[str], config: Config) -> None:
-    """Combine individual lyrics markdown files into a single file."""
-    final_lyrics_md_filepath = os.path.join(
-        config.output_folder, config.source_file_basename_without_ext + "-lyrics.md"
-    )
-    with open(final_lyrics_md_filepath, "w", encoding="utf-8") as f:
-        for lyrics_md_filepath in lyrics_filepaths:
-            with open(lyrics_md_filepath, "r", encoding="utf-8") as lf:
-                f.write(lf.read())
-                f.write("\n\n")
-
-
-def write_sections_file(sections: str, config: Config) -> None:
-    """Write the combined song section order list to a file."""
-    if not sections:
-        return
-    sections_filepath = os.path.join(
-        config.output_folder,
-        config.source_file_basename_without_ext + "-sections.txt",
-    )
-    with open(sections_filepath, "w", encoding="utf-8") as f:
-        f.write(sections)
-    logging.debug("Wrote song sections to file: %s", sections_filepath)
-
-
-def combine_slides_files(slides_filepaths: List[str], config: Config) -> None:
-    """Combine individual slides markdown files and render final slides."""
-    final_slides_md_filepath = os.path.join(
-        config.output_folder, config.source_file_basename_without_ext + "-slides.md"
-    )
-    with open(final_slides_md_filepath, "w", encoding="utf-8") as f:
-        for slides_md_filepath in slides_filepaths:
-            with open(slides_md_filepath, "r", encoding="utf-8") as sf:
-                f.write(sf.read())
-                f.write("\n\n---\n\n")  # Slide break between songs
-    call_pandoc_slides(
-        final_slides_md_filepath, config.music_folder, config.output_folder
-    )
-
-
-def process_songs(songs: List[str], config: Config) -> SongInfo:
-    """Process songs and render chords, lyrics, and slides."""
-    song_infos = SongInfo()
-    if not songs:
-        logging.warning("No songs found in frontmatter. Nothing to do.")
-        return song_infos
-
-    for song_name in songs:
-        song_info = process_song(song_name, config)
-        song_infos.chords_pdf_filepaths.extend(song_info.chords_pdf_filepaths)
-        song_infos.non_capo_chords_pdf_filepaths.extend(
-            song_info.non_capo_chords_pdf_filepaths
-        )
-        song_infos.guitarist_chords_pdf_filepaths.extend(
-            song_info.guitarist_chords_pdf_filepaths
-        )
-        song_infos.lyrics_filepaths.extend(song_info.lyrics_filepaths)
-        song_infos.slides_filepaths.extend(song_info.slides_filepaths)
-        if song_info.sections:
-            if song_infos.sections:
-                song_infos.sections += "\n"
-            song_infos.sections += song_info.sections
-
-    return song_infos
 
 
 def read_capo(song_frontmatter: Dict[str, Any], song_filename: str) -> int:
@@ -352,99 +141,209 @@ def read_capo(song_frontmatter: Dict[str, Any], song_filename: str) -> int:
     return capo
 
 
-def process_song(song_name: str, config: Config) -> SongInfo:
-    """Process one song and return generated output file paths."""
+def load_song(song_link: Any, config: Config) -> Song:
+    """Load a song from a setlist entry like '[[Song Name]]'.
 
-    song_info = SongInfo()
-
-    # Song name must be a wikilink: [[song filename]]
-    song_link_match = re.fullmatch(r"\[\[(.+)\]\]", song_name)
+    Reads 'Song Name.md' in the music folder, whose frontmatter names the
+    ChordPro file (`chordpro`, plain or as a [[link]]) and may set `capo`
+    and `num_lines_per_slide`.
+    """
+    song_link_match = (
+        WIKILINK_PATTERN.fullmatch(song_link) if isinstance(song_link, str) else None
+    )
     if not song_link_match:
         raise ValueError(
-            f"Song name '{song_name}' is not in expected format [[song filename]]"
+            f'Song {song_link!r} is not in the expected format "[[song filename]]" '
+            "(in YAML, the link must be quoted)"
         )
-    song_name_without_braces = song_link_match.group(1)
-    song_filename = song_name_without_braces + ".md"
+    name = song_link_match.group(1)
+    song_filename = name + ".md"
+    song_frontmatter = read_markdown_frontmatter(config.music_path(song_filename))
 
-    # Load frontmatter for this song
-    song_frontmatter = read_markdown_frontmatter(
-        os.path.join(config.music_folder, song_filename)
-    )
-
-    # Get chordpro filename from frontmatter
-    frontmatter_chordpro_filename = song_frontmatter.get("chordpro")
-    if not frontmatter_chordpro_filename:
+    chordpro_filename = str(song_frontmatter.get("chordpro") or "")
+    if not chordpro_filename:
         raise ValueError(
             f"No chordpro specified in frontmatter for song: {song_filename}"
         )
-    chordpro_filename = str(frontmatter_chordpro_filename)
+    chordpro_link_match = WIKILINK_PATTERN.fullmatch(chordpro_filename)
+    if chordpro_link_match:
+        chordpro_filename = chordpro_link_match.group(1)
 
-    # Extract filename from link if it's in the format [[filename]]
-    link_match = re.fullmatch(r"\[\[(.+)\]\]", chordpro_filename)
-    if link_match:
-        chordpro_filename = link_match.group(1)
-
-    # Get number of lines per slide for this song, defaulting to 4 if not specified
-    frontmatter_num_lines_per_slide = song_frontmatter.get("num_lines_per_slide")
-    if frontmatter_num_lines_per_slide:
-        num_lines_per_slide = int(frontmatter_num_lines_per_slide)
-        logging.debug("num_lines_per_slide: %d", num_lines_per_slide)
-    else:
-        num_lines_per_slide = 4
-        logging.debug(
-            "num_lines_per_slide not found, defaulting to %d", num_lines_per_slide
-        )
-
-    # Load and parse the ChordPro file once.
-    chordpro_filepath = os.path.join(config.music_folder, chordpro_filename)
-    if not os.path.isfile(chordpro_filepath):
-        raise FileNotFoundError(f"Chordpro file does not exist: {chordpro_filename}")
-    chordpro_file = ChordProFile(chordpro_filepath, config.ccli_license_number)
-
-    # Render ChordPro to PDF
-    base_pdf_filepath = render_chordpro_to_pdf(
-        chordpro_filename,
-        config.music_folder,
-        config.output_folder,
-        config.ccli_license_number,
+    song = Song(
+        name=name,
+        chordpro_filename=chordpro_filename,
+        capo=read_capo(song_frontmatter, song_filename),
+        num_lines_per_slide=int(
+            song_frontmatter.get("num_lines_per_slide") or DEFAULT_LINES_PER_SLIDE
+        ),
     )
-    song_info.chords_pdf_filepaths.append(base_pdf_filepath)
-    song_info.non_capo_chords_pdf_filepaths.append(base_pdf_filepath)
+    logging.debug("Loaded song: %s", song)
+    return song
 
-    # If capo is specified in frontmatter, also render a capo chart for guitar.
-    capo = read_capo(song_frontmatter, song_filename)
-    if capo:
-        capo_pdf_filepath = render_capo_chord_pdf(chordpro_filename, capo, config)
-        song_info.chords_pdf_filepaths.append(capo_pdf_filepath)
-        song_info.guitarist_chords_pdf_filepaths.append(capo_pdf_filepath)
-    else:
-        song_info.guitarist_chords_pdf_filepaths.append(base_pdf_filepath)
 
-    # Render lyrics to markdown text file
-    lyrics_md_filepath = render_lyrics_to_markdown_text_file(
-        song_filename, chordpro_file, config.output_folder
+def convert_lyrics_to_slides(lyrics_text: str, num_lines_per_slide: int) -> str:
+    """Convert lyrics to Markdown slides for pandoc.
+
+    Slides break at blank lines and after `num_lines_per_slide` lyric lines.
+    '(PLAY n TIMES)' repeats the current section's slides n-1 more times,
+    '(Instrumental)' becomes a blank slide with a speaker note, ';' splits a
+    lyric across two lines, and CCLI/copyright lines never start a new slide.
+    """
+    markdown_lines: List[str] = []
+    section_lines: List[str] = []  # Markdown for the current section, for repeats
+    lines_on_slide = 0
+    for line in lyrics_text.splitlines():
+        # Blank line: end the current slide, if it has anything on it
+        if not line.strip():
+            if lines_on_slide:
+                markdown_lines.append(SLIDE_BREAK)
+                lines_on_slide = 0
+                section_lines = []
+            continue
+
+        # CCLI footer: stays on the current slide even when it is full
+        if "ccli" in line.lower() or "©" in line:
+            markdown_lines.append(line + "  ")
+            section_lines.append(line + "  ")
+            lines_on_slide += 1
+            continue
+
+        # "(PLAY 3 TIMES)": repeat the current section twice more
+        repeat_match = REPEAT_PATTERN.match(line.strip())
+        if repeat_match:
+            for _ in range(int(repeat_match.group(1)) - 1):
+                markdown_lines.append(SLIDE_BREAK)
+                markdown_lines.extend(section_lines)
+            continue
+
+        # Semicolon splits the lyric into two lines
+        if ";" in line:
+            line = "  \n".join(part.strip() for part in line.split(";"))
+
+        # "(Instrumental)" is a cue to play without singing: blank slide
+        if line.strip() == "(Instrumental)":
+            markdown_lines.append(INSTRUMENTAL_SLIDE)
+            continue
+
+        # Lyric line, starting a new slide if the current one is full
+        if lines_on_slide >= num_lines_per_slide:
+            markdown_lines.append(SLIDE_BREAK)
+            section_lines.append(SLIDE_BREAK)
+            lines_on_slide = 0
+        markdown_lines.append(line + "  ")
+        section_lines.append(line + "  ")
+        lines_on_slide += 1
+
+    return "\n".join(markdown_lines)
+
+
+def write_text_file(filepath: str, content: str) -> str:
+    """Write content to a file and return its path."""
+    with open(filepath, "w", encoding="utf-8") as f:
+        f.write(content)
+    logging.debug("Wrote %s", filepath)
+    return filepath
+
+
+def concatenate_files(
+    filepaths: List[str], output_filepath: str, separator: str
+) -> str:
+    """Write the files' contents, each followed by separator, to one file."""
+    contents: List[str] = []
+    for filepath in filepaths:
+        with open(filepath, "r", encoding="utf-8") as f:
+            contents.append(f.read() + separator)
+    return write_text_file(output_filepath, "".join(contents))
+
+
+def render_slides_pptx(slides_md_filepath: str, config: Config) -> str:
+    """Render a Markdown slides file to a .pptx next to it with pandoc."""
+    pptx_filepath = os.path.splitext(slides_md_filepath)[0] + ".pptx"
+    run_tool(
+        [
+            "pandoc",
+            slides_md_filepath,
+            "--from",
+            "markdown",
+            "--output",
+            pptx_filepath,
+            "--reference-doc",
+            config.music_path(SLIDES_TEMPLATE_FILENAME),
+        ]
     )
-    song_info.lyrics_filepaths.append(lyrics_md_filepath)
+    return pptx_filepath
 
-    # Render lyrics to slides markdown file
-    slides_md_filepath = render_lyrics_to_markdown_slides_file(
-        song_filename,
-        chordpro_file,
-        config.output_folder,
-        num_lines_per_slide,
+
+def combine_pdfs(pdf_filepaths: List[str], output_filepath: str) -> None:
+    """Combine PDF files into one with pdfunite."""
+    run_tool(["pdfunite", *pdf_filepaths, output_filepath])
+
+
+def process_song(song: Song, config: Config) -> SongOutputs:
+    """Render one song's chord charts, lyrics and slides."""
+    chordpro_file = ChordProFile.load(
+        config.music_path(song.chordpro_filename), config.ccli_license_number
     )
-    song_info.slides_filepaths.append(slides_md_filepath)
-
-    # Build section order list
-    logging.debug("Extracted sections: %s", chordpro_file.sections)
-    song_info.sections = (
-        song_name_without_braces + ": " + ", ".join(chordpro_file.sections)
+    chords_pdf = render_chordpro_to_pdf(song.chordpro_filename, config)
+    capo_chords_pdf = (
+        render_chordpro_to_pdf(song.chordpro_filename, config, song.capo)
+        if song.capo
+        else None
+    )
+    lyrics_md = write_text_file(
+        config.output_path(song.name + "-lyrics.md"), chordpro_file.lyrics
+    )
+    slides_md = write_text_file(
+        config.output_path(song.name + "-slides.md"),
+        convert_lyrics_to_slides(chordpro_file.lyrics, song.num_lines_per_slide),
+    )
+    render_slides_pptx(slides_md, config)
+    logging.debug("Sections for %s: %s", song.name, chordpro_file.sections)
+    return SongOutputs(
+        name=song.name,
+        chords_pdf=chords_pdf,
+        capo_chords_pdf=capo_chords_pdf,
+        lyrics_md=lyrics_md,
+        slides_md=slides_md,
+        sections=chordpro_file.sections,
     )
 
-    # Convert slides markdown to PPTX
-    call_pandoc_slides(slides_md_filepath, config.music_folder, config.output_folder)
 
-    return song_info
+def build_packet(songs: List[SongOutputs], config: Config) -> None:
+    """Combine the songs' files into the packet files named after the source file."""
+    # All charts; original keys only; capo charts where available
+    combine_pdfs(
+        [
+            pdf
+            for song in songs
+            for pdf in (song.chords_pdf, song.capo_chords_pdf)
+            if pdf
+        ],
+        config.packet_path("-worship-music.pdf"),
+    )
+    combine_pdfs(
+        [song.chords_pdf for song in songs],
+        config.packet_path("-non-capo-worship-music.pdf"),
+    )
+    combine_pdfs(
+        [song.guitar_chords_pdf for song in songs],
+        config.packet_path("-guitar-worship-music.pdf"),
+    )
+
+    concatenate_files(
+        [song.lyrics_md for song in songs], config.packet_path("-lyrics.md"), "\n\n"
+    )
+    slides_md = concatenate_files(
+        [song.slides_md for song in songs],
+        config.packet_path("-slides.md"),
+        "\n\n---\n\n",  # Slide break between songs
+    )
+    render_slides_pptx(slides_md, config)
+
+    write_text_file(
+        config.packet_path("-sections.txt"),
+        "\n".join(f"{song.name}: {', '.join(song.sections)}" for song in songs),
+    )
 
 
 def main() -> None:  # pragma: no cover
@@ -452,61 +351,19 @@ def main() -> None:  # pragma: no cover
     args = parse_args()
     setup_logging(args.trace)
 
-    # Get external config from environment variables
     try:
         config = load_external_config()
-    except ValueError as e:
-        logging.error("Error loading external config: %s", e)
-        sys.exit(1)
-
-    # Read and parse markdown file
-    try:
-        source_frontmatter = read_markdown_frontmatter(config.source_file)
-    except (OSError, ValueError) as e:
-        logging.error("Error reading source file: %s", e)
-        sys.exit(1)
-
-    # Process each song in the list
-    try:
-        all_song_files = process_songs(source_frontmatter.get("songs", []), config)
-
-        if not all_song_files.chords_pdf_filepaths:
+        song_links = read_markdown_frontmatter(config.source_file).get("songs") or []
+        if not isinstance(song_links, list):
+            raise ValueError(f"'songs' in {config.source_file} must be a list")
+        if not song_links:
+            logging.warning("No songs found in frontmatter. Nothing to do.")
             return
-
-        # Combine chord PDFs into final packet
-        call_pdfunite(
-            all_song_files.chords_pdf_filepaths,
-            config.source_file_basename_without_ext,
-            config.output_folder,
-        )
-
-        # Build non-capo packet (base/non-transposed chart per song).
-        if all_song_files.non_capo_chords_pdf_filepaths:
-            call_pdfunite(
-                all_song_files.non_capo_chords_pdf_filepaths,
-                config.source_file_basename_without_ext + "-non-capo",
-                config.output_folder,
-            )
-
-        # Build guitarist packet (transposed when available, else base chart).
-        if all_song_files.guitarist_chords_pdf_filepaths:
-            call_pdfunite(
-                all_song_files.guitarist_chords_pdf_filepaths,
-                config.source_file_basename_without_ext + "-guitar",
-                config.output_folder,
-            )
-
-        # Combine lyrics markdown files into final lyrics file
-        combine_lyrics_files(all_song_files.lyrics_filepaths, config)
-
-        # Combine slides markdown files into final slides file
-        combine_slides_files(all_song_files.slides_filepaths, config)
-
-        # Write song section orders to file
-        write_sections_file(all_song_files.sections, config)
-
-    except (RuntimeError, ValueError, OSError) as e:
-        logging.error("Error processing packet: %s", e)
+        # Load every song first, so mistakes in song files show up before rendering
+        songs = [load_song(song_link, config) for song_link in song_links]
+        build_packet([process_song(song, config) for song in songs], config)
+    except (OSError, RuntimeError, ValueError) as e:
+        logging.error("%s", e)
         sys.exit(1)
 
 

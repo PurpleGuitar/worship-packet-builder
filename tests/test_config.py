@@ -16,6 +16,23 @@ ENV = {
 }
 
 
+class ConfigPathsTest(TestCase):
+    """Tests for Config path helpers."""
+
+    def test_paths(self) -> None:
+        """Paths are built in the music and output folders."""
+        config = Config(
+            source_file="/notes/Sunday.md",
+            source_file_basename_without_ext="Sunday",
+            music_folder="/music",
+            output_folder="/out",
+            ccli_license_number="1",
+        )
+        self.assertEqual(config.music_path("a-G.chordpro"), "/music/a-G.chordpro")
+        self.assertEqual(config.output_path("a-G.pdf"), "/out/a-G.pdf")
+        self.assertEqual(config.packet_path("-lyrics.md"), "/out/Sunday-lyrics.md")
+
+
 class LoadExternalConfigTest(TestCase):
     """Tests for load_external_config."""
 
@@ -27,7 +44,6 @@ class LoadExternalConfigTest(TestCase):
             config,
             Config(
                 source_file="/notes/2026-12-20 Sunday.md",
-                source_file_basename="2026-12-20 Sunday.md",
                 source_file_basename_without_ext="2026-12-20 Sunday",
                 music_folder="/music",
                 output_folder="/out",

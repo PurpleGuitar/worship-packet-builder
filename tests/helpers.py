@@ -30,7 +30,6 @@ def make_config(music_folder: str, output_folder: str) -> Config:
     """Build a Config for a setlist named 'setlist.md'."""
     return Config(
         source_file="/s/setlist.md",
-        source_file_basename="setlist.md",
         source_file_basename_without_ext="setlist",
         music_folder=music_folder,
         output_folder=output_folder,

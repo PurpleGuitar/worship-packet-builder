@@ -10,11 +10,22 @@ class Config:
     """External configuration loaded from environment variables."""
 
     source_file: str
-    source_file_basename: str
     source_file_basename_without_ext: str
     music_folder: str
     output_folder: str
     ccli_license_number: str
+
+    def music_path(self, filename: str) -> str:
+        """Path of a file in the music folder."""
+        return os.path.join(self.music_folder, filename)
+
+    def output_path(self, filename: str) -> str:
+        """Path of a file in the output folder."""
+        return os.path.join(self.output_folder, filename)
+
+    def packet_path(self, suffix: str) -> str:
+        """Path of a combined packet file, named after the source file."""
+        return self.output_path(self.source_file_basename_without_ext + suffix)
 
 
 def load_external_config() -> Config:
@@ -24,8 +35,9 @@ def load_external_config() -> Config:
     source_file = os.getenv("WORSHIP_PACKET_SOURCE_FILE")
     if not source_file:
         raise ValueError("WORSHIP_PACKET_SOURCE_FILE environment variable not set")
-    source_file_basename = os.path.basename(source_file)
-    source_file_basename_without_ext, _ = os.path.splitext(source_file_basename)
+    source_file_basename_without_ext, _ = os.path.splitext(
+        os.path.basename(source_file)
+    )
 
     # Worship packet music folder (where chordpro files are located)
     music_folder = os.getenv("WORSHIP_PACKET_MUSIC_FOLDER")
@@ -46,7 +58,6 @@ def load_external_config() -> Config:
 
     config = Config(
         source_file=source_file,
-        source_file_basename=source_file_basename,
         source_file_basename_without_ext=source_file_basename_without_ext,
         music_folder=music_folder,
         output_folder=output_folder,
