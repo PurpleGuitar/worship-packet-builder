@@ -1,4 +1,4 @@
-""" Build a worship team packet """
+"""Build a worship team packet"""
 
 # Standard imports
 from argparse import ArgumentParser, Namespace
@@ -17,7 +17,7 @@ import yaml
 from chordpro import (
     ChordProFile,
     render_chordpro_to_pdf,
-    render_transposed_chord_pdf,
+    render_capo_chord_pdf,
 )
 from config import Config, load_external_config
 
@@ -72,35 +72,27 @@ def setup_logging(trace: bool) -> None:  # pragma: no cover
 
 def read_markdown_frontmatter(filepath: str) -> Dict[str, Any]:
     """
-    Read a Markdown file and extract YAML frontmatter and content.
+    Read a Markdown file and return its YAML frontmatter as a dict.
+
+    The frontmatter must be delimited by lines containing only '---', the
+    first of which is the first line of the file.
     """
-    try:
-        with open(filepath, "r", encoding="utf-8") as f:
-            source_content = f.read()
-        logging.debug("Read source file: %s", filepath)
-    except Exception as e:
-        message = f"Failed to read source file: {filepath}"
-        logging.error("%s: %s", message, e)
-        raise FileNotFoundError(message) from e
+    with open(filepath, "r", encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    logging.debug("Read source file: %s", filepath)
 
-    # Extract YAML source frontmatter
-    if not source_content.startswith("---"):
-        message = f"Source file does not start with frontmatter '---': {filepath}"
-        logging.error("%s", message)
-        raise ValueError(message)
+    if not lines or lines[0].strip() != "---":
+        raise ValueError(f"File does not start with frontmatter '---': {filepath}")
+    end_line = next(
+        (i for i, line in enumerate(lines[1:], start=1) if line.strip() == "---"),
+        None,
+    )
+    if end_line is None:
+        raise ValueError(f"No closing '---' found for frontmatter: {filepath}")
 
-    end_frontmatter = source_content.find("---", 3)
-    if end_frontmatter == -1:
-        message = f"No closing '---' found for frontmatter: {filepath}"
-        logging.error("%s", message)
-        raise ValueError(message)
-
-    frontmatter_txt = source_content[3:end_frontmatter].strip()
-    frontmatter: Dict[str, Any] = yaml.safe_load(frontmatter_txt)
+    frontmatter = yaml.safe_load("\n".join(lines[1:end_line]))
     if not isinstance(frontmatter, dict):
-        message = f"Frontmatter is not a valid YAML mapping: {filepath}"
-        logging.error("%s", message)
-        raise ValueError(message)
+        raise ValueError(f"Frontmatter is not a valid YAML mapping: {filepath}")
     logging.debug("Parsed frontmatter: %s", frontmatter)
 
     return frontmatter
@@ -239,18 +231,17 @@ def call_pdfunite(
 def call_pandoc_slides(
     final_slides_md_filepath: str, music_folder: str, output_folder: str
 ) -> None:
-    """Invoke pandoc to convert markdown slides to PDF"""
-    # Extract directory from filepath
+    """Invoke pandoc to convert markdown slides to PPTX"""
+    slides_basename_without_ext, _ = os.path.splitext(
+        os.path.basename(final_slides_md_filepath)
+    )
     pandoc_args: List[str] = [
         "pandoc",
         final_slides_md_filepath,
         "--from",
         "markdown",
         "--output",
-        os.path.join(
-            output_folder,
-            os.path.basename(final_slides_md_filepath.replace(".md", ".pptx")),
-        ),
+        os.path.join(output_folder, slides_basename_without_ext + ".pptx"),
         "--reference-doc",
         os.path.join(music_folder, "template.pptx"),
     ]
@@ -331,19 +322,49 @@ def process_songs(songs: List[str], config: Config) -> SongInfo:
     return song_infos
 
 
+def read_capo(song_frontmatter: Dict[str, Any], song_filename: str) -> int:
+    """Return the capo fret (0 for none) from a song's frontmatter.
+
+    Reads `capo: N` (0-11). The older `transpose: N` property is still
+    accepted, with a warning, and converted to the equivalent capo fret.
+    """
+    capo = song_frontmatter.get("capo")
+    transpose = song_frontmatter.get("transpose")
+    if transpose:
+        if capo is not None:
+            raise ValueError(
+                f"{song_filename} sets both 'capo' and 'transpose'; use only 'capo'"
+            )
+        capo = -int(transpose) % 12
+        logging.warning(
+            "%s: 'transpose: %s' is deprecated; replace it with 'capo: %d'",
+            song_filename,
+            transpose,
+            capo,
+        )
+    if capo is None:
+        return 0
+    if isinstance(capo, bool) or not isinstance(capo, int) or not 0 <= capo <= 11:
+        raise ValueError(
+            f"'capo' in {song_filename} must be a whole number from 0 to 11, "
+            f"not {capo!r}"
+        )
+    return capo
+
+
 def process_song(song_name: str, config: Config) -> SongInfo:
     """Process one song and return generated output file paths."""
 
     song_info = SongInfo()
 
-    # Get song filename
-    # Check to make sure format is [[song filename]] and extract filename
-    if not re.match(r"\[\[.+\]\]", song_name):
+    # Song name must be a wikilink: [[song filename]]
+    song_link_match = re.fullmatch(r"\[\[(.+)\]\]", song_name)
+    if not song_link_match:
         raise ValueError(
             f"Song name '{song_name}' is not in expected format [[song filename]]"
         )
-    song_name_without_braces = song_name[2:-2]
-    song_filename = song_name_without_braces + ".md"  # Remove [[ and ]] and add .md
+    song_name_without_braces = song_link_match.group(1)
+    song_filename = song_name_without_braces + ".md"
 
     # Load frontmatter for this song
     song_frontmatter = read_markdown_frontmatter(
@@ -359,13 +380,9 @@ def process_song(song_name: str, config: Config) -> SongInfo:
     chordpro_filename = str(frontmatter_chordpro_filename)
 
     # Extract filename from link if it's in the format [[filename]]
-    link_match = re.match(r"\[\[(.+)\]\]", chordpro_filename)
+    link_match = re.fullmatch(r"\[\[(.+)\]\]", chordpro_filename)
     if link_match:
         chordpro_filename = link_match.group(1)
-
-    # Ensure chordpro file exists
-    if not chordpro_filename:
-        raise ValueError(f"No chordpro file specified for song: {song_filename}")
 
     # Get number of lines per slide for this song, defaulting to 4 if not specified
     frontmatter_num_lines_per_slide = song_frontmatter.get("num_lines_per_slide")
@@ -394,13 +411,17 @@ def process_song(song_name: str, config: Config) -> SongInfo:
     song_info.chords_pdf_filepaths.append(base_pdf_filepath)
     song_info.non_capo_chords_pdf_filepaths.append(base_pdf_filepath)
 
-    # If transpose is specified in frontmatter, re-render with transposition.
-    transposed_pdf_filepath = render_transposed_chord_pdf(
-        chordpro_filename, song_filename, song_frontmatter, config
-    )
-    if transposed_pdf_filepath:
-        song_info.chords_pdf_filepaths.append(transposed_pdf_filepath)
-        song_info.guitarist_chords_pdf_filepaths.append(transposed_pdf_filepath)
+    # If capo is specified in frontmatter, also render a capo chart for guitar.
+    capo = read_capo(song_frontmatter, song_filename)
+    if capo:
+        capo_pdf_filepath = render_capo_chord_pdf(
+            chordpro_filename,
+            capo,
+            config,
+            expected_key=song_frontmatter.get("transpose_key"),
+        )
+        song_info.chords_pdf_filepaths.append(capo_pdf_filepath)
+        song_info.guitarist_chords_pdf_filepaths.append(capo_pdf_filepath)
     else:
         song_info.guitarist_chords_pdf_filepaths.append(base_pdf_filepath)
 
@@ -446,7 +467,7 @@ def main() -> None:  # pragma: no cover
     # Read and parse markdown file
     try:
         source_frontmatter = read_markdown_frontmatter(config.source_file)
-    except (FileNotFoundError, ValueError) as e:
+    except (OSError, ValueError) as e:
         logging.error("Error reading source file: %s", e)
         sys.exit(1)
 
@@ -489,7 +510,7 @@ def main() -> None:  # pragma: no cover
         # Write song section orders to file
         write_sections_file(all_song_files.sections, config)
 
-    except (RuntimeError, ValueError, FileNotFoundError) as e:
+    except (RuntimeError, ValueError, OSError) as e:
         logging.error("Error processing packet: %s", e)
         sys.exit(1)
 

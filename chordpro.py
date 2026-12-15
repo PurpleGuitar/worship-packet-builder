@@ -1,7 +1,7 @@
 """ChordPro rendering and parsing: PDF generation, transposition, lyric extraction."""
 
 # Standard imports
-from typing import Any, Dict, List, Optional
+from typing import List, Optional, Sequence
 import logging
 import os
 import re
@@ -133,19 +133,13 @@ def extract_key_from_chordpro_path(chordpro_filepath: str) -> Optional[str]:
     return key_match.group(1)
 
 
-def capo_for_transpose(transpose: int) -> int:
-    """Return capo fret that preserves pitch for a transposed chart."""
-    normalized_transpose = transpose % 12
-    return (12 - normalized_transpose) % 12
-
-
 def call_chordpro(
     default_config_filepath: str,
     custom_config_filepath: str,
     pdf_filepath: str,
     chordpro_filepath: str,
     ccli_license_number: str,
-    transpose: int = 0,
+    extra_args: Sequence[str] = (),
 ) -> None:
     """Invoke chordpro with the given parameters"""
     # Create command line to process chordpro file
@@ -156,19 +150,12 @@ def call_chordpro(
     ]
     if custom_config_filepath != "":
         chordpro_args.extend(["--config", custom_config_filepath])
-    if transpose != 0:
-        target_key = extract_key_from_chordpro_path(chordpro_filepath)
-        subtitle = f"Guitar: Capo {capo_for_transpose(transpose)}"
-        if target_key:
-            subtitle = f"{subtitle} to {target_key}"
-        chordpro_args.append(f"--meta=subtitle={subtitle}")
     chordpro_args.extend(
         [
             "--page-size",
             "letter",
-            "--transpose",
-            str(transpose),
             "--meta=ccli_license=" + ccli_license_number,
+            *extra_args,
             "--output",
             pdf_filepath,
             chordpro_filepath,
@@ -192,8 +179,8 @@ def render_chordpro_to_pdf(
     music_folder: str,
     output_folder: str,
     ccli_license_number: str,
-    transpose: int = 0,
-    transpose_key: str = "",
+    extra_args: Sequence[str] = (),
+    pdf_key: str = "",
 ) -> str:
     """
     Process a single song entry.
@@ -225,10 +212,10 @@ def render_chordpro_to_pdf(
 
     # Get PDF filepath
     logging.debug("output_folder: %s", output_folder)
-    if transpose_key:
+    if pdf_key:
         pdf_filepath = os.path.join(
             output_folder,
-            chordpro_basename_without_ext_and_chord + f"-{transpose_key}" + ".pdf",
+            chordpro_basename_without_ext_and_chord + f"-{pdf_key}" + ".pdf",
         )
     else:
         pdf_filepath = os.path.join(
@@ -243,64 +230,61 @@ def render_chordpro_to_pdf(
         pdf_filepath,
         chordpro_filepath,
         ccli_license_number,
-        transpose,
+        extra_args,
     )
 
     # Return PDF filename.
     return pdf_filepath
 
 
-def render_transposed_chord_pdf(
+def render_capo_chord_pdf(
     chordpro_filename: str,
-    song_filename: str,
-    song_frontmatter: Dict[str, Any],
+    capo: int,
     config: Config,
-) -> Optional[str]:
-    """Render a transposed chord PDF if frontmatter requests transposition.
+    expected_key: Optional[str] = None,
+) -> str:
+    """Render a guitar chart for playing with a capo on fret `capo`.
 
-    The transpose_key is always calculated from the original key encoded in
-    the filename suffix. A `transpose_key` in frontmatter is honored only to
-    warn on mismatches; the calculated value wins.
+    The chart is transposed down `capo` semitones from the original key
+    encoded in the filename suffix (e.g. '-Bb'), and gets a subtitle like
+    'Guitar: Capo 3 to Bb'. If `expected_key` is given and differs from the
+    calculated chart key, a warning is logged; the calculated key wins.
 
-    Returns the PDF path, or None if no transposition was requested.
+    Returns the PDF path.
     """
-    transpose = int(song_frontmatter.get("transpose", 0) or 0)
-    if not transpose:
-        return None
-
-    chordpro_basename_without_ext, _ = os.path.splitext(
-        os.path.basename(chordpro_filename)
-    )
-    key_match = re.search(r"-([A-G][#b]?)$", chordpro_basename_without_ext)
-    if not key_match:
+    original_key = extract_key_from_chordpro_path(chordpro_filename)
+    if not original_key:
         raise ValueError(
-            f"Cannot calculate transpose_key for '{chordpro_filename}': "
+            f"Cannot make a capo chart for '{chordpro_filename}': "
             "filename does not end with a key suffix like '-G' or '-Bb'."
         )
-    original_key = key_match.group(1)
-    transpose_key = transpose_key_by_semitones(original_key, transpose)
+    chart_key = transpose_key_by_semitones(original_key, -capo)
     logging.debug(
-        "Calculated transpose_key '%s' from original key '%s' + %d semitones",
-        transpose_key,
+        "Capo %d chart for '%s': %s shapes sound in %s",
+        capo,
+        chordpro_filename,
+        chart_key,
         original_key,
-        transpose,
     )
-    frontmatter_key = song_frontmatter.get("transpose_key")
-    if frontmatter_key and frontmatter_key != transpose_key:
+    if expected_key and expected_key != chart_key:
         logging.warning(
-            "transpose_key '%s' in frontmatter for '%s' does not match "
-            "calculated key '%s' (original %s + %d semitones); using calculated key",
-            frontmatter_key,
-            song_filename,
-            transpose_key,
+            "transpose_key '%s' for '%s' does not match calculated key '%s' "
+            "(original %s with capo %d); using calculated key",
+            expected_key,
+            chordpro_filename,
+            chart_key,
             original_key,
-            transpose,
+            capo,
         )
     return render_chordpro_to_pdf(
         chordpro_filename,
         config.music_folder,
         config.output_folder,
         config.ccli_license_number,
-        transpose,
-        transpose_key,
+        extra_args=[
+            "--transpose",
+            str(-capo),
+            f"--meta=subtitle=Guitar: Capo {capo} to {original_key}",
+        ],
+        pdf_key=chart_key,
     )

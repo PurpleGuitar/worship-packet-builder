@@ -5,8 +5,9 @@ set of [ChordPro](https://www.chordpro.org/) song files. Given a
 setlist, it produces:
 
 - **Chord charts** --- each song rendered to PDF by `chordpro`, with an
-  optional transposed version, all combined into a single
-  `...-worship-music.pdf`.
+  optional capo chart for guitar, combined into `...-worship-music.pdf`
+  (all charts), `...-non-capo-worship-music.pdf` (original keys) and
+  `...-guitar-worship-music.pdf` (capo charts where available).
 - **Lyrics sheets** --- chords and directives stripped out, written to
   Markdown (one combined `...-lyrics.md`).
 - **Presentation slides** --- lyrics broken into slides and rendered to
@@ -35,7 +36,7 @@ frontmatter points to the ChordPro source and sets per-song options:
 ---
 chordpro: "[[amazing-grace-G.chordpro]]"
 num_lines_per_slide: 4   # optional, default 4
-transpose: 2             # optional: semitones to transpose
+capo: 3                  # optional: capo fret (1-11) for a guitar chart
 ---
 ```
 
@@ -44,9 +45,11 @@ For each song the builder:
 1.  Renders the ChordPro file to a chord-chart PDF (using
     `chordpro-config-default.json` plus an optional per-song config
     file).
-2.  If `transpose` is set, renders a second, transposed PDF. The new key
-    is calculated from the original key encoded in the filename suffix
-    (e.g. `-G`, `-Bb`).
+2.  If `capo` is set, renders a second PDF for guitar, transposed down
+    that many semitones from the original key encoded in the filename
+    suffix (e.g. `-G`, `-Bb`), with a subtitle like
+    `Guitar: Capo 3 to Bb`. The older `transpose: N` property is still
+    accepted, with a warning, and converted to the matching capo fret.
 3.  Extracts the lyrics --- stripping chords, directives, and comments
     --- to a Markdown file.
 4.  Converts those lyrics into slides (splitting on blank lines, section
@@ -110,7 +113,7 @@ python3 main.py [--trace]
 - `chordpro.py`: ChordPro parsing --- title/lyrics/section extraction,
   key transposition, and PDF rendering via the `chordpro` tool.
 - `config.py`: loads runtime configuration from environment variables.
-- `tests/test_main.py`: unit tests.
+- `tests/`: unit tests (`test_*.py`) and shared helpers.
 - `requirements.txt`: Python library and dev-tool dependencies.
 - `makefile`: build, run, lint, test, and packaging commands.
 

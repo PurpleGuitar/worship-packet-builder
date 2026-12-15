@@ -143,16 +143,6 @@ class ExtractKeyTest(TestCase):
         self.assertIsNone(chordpro.extract_key_from_chordpro_path("song-Am.chordpro"))
 
 
-class CapoMathTest(TestCase):
-    """Tests for capo math helper."""
-
-    def test_capo_for_transpose(self) -> None:
-        """Transposing down n semitones (or up 12-n) maps to capo n."""
-        self.assertEqual(chordpro.capo_for_transpose(9), 3)
-        self.assertEqual(chordpro.capo_for_transpose(-3), 3)
-        self.assertEqual(chordpro.capo_for_transpose(-5), 5)
-
-
 @patch("chordpro.subprocess.run", return_value=completed())
 class CallChordProTest(TestCase):
     """Tests for call_chordpro argument construction."""
@@ -172,7 +162,7 @@ class CallChordProTest(TestCase):
         return command
 
     def test_command_line(self, mock_run: MagicMock) -> None:
-        """Untransposed command line with no custom config."""
+        """Command line with no custom config or extra arguments."""
         self.assertEqual(
             self.call(mock_run),
             [
@@ -181,8 +171,6 @@ class CallChordProTest(TestCase):
                 "/m/default.json",
                 "--page-size",
                 "letter",
-                "--transpose",
-                "0",
                 "--meta=ccli_license=123",
                 "--output",
                 "/o/out.pdf",
@@ -198,25 +186,20 @@ class CallChordProTest(TestCase):
             ["chordpro", "--config", "/m/default.json", "--config", "/m/song-Bb.json"],
         )
 
-    def test_adds_capo_subtitle_meta_when_transposed(self, mock_run: MagicMock) -> None:
-        """Transpose adds subtitle metadata with computed capo and original key."""
-        command = self.call(mock_run, transpose=9)
-        self.assertIn("--meta=subtitle=Guitar: Capo 3 to Bb", command)
-        self.assertIn("9", command)
-
-    def test_capo_subtitle_without_key_suffix(self, mock_run: MagicMock) -> None:
-        """Without a key suffix the subtitle omits 'to <key>'."""
-        command = self.call(
-            mock_run, chordpro_filepath="/m/song.chordpro", transpose=-3
+    def test_extra_args_before_output(self, mock_run: MagicMock) -> None:
+        """Extra arguments go after the metadata and before --output."""
+        command = self.call(mock_run, extra_args=["--transpose", "-3"])
+        self.assertEqual(
+            command[-6:],
+            [
+                "--meta=ccli_license=123",
+                "--transpose",
+                "-3",
+                "--output",
+                "/o/out.pdf",
+                "/m/song-Bb.chordpro",
+            ],
         )
-        self.assertIn("--meta=subtitle=Guitar: Capo 3", command)
-
-    def test_does_not_add_capo_subtitle_meta_without_transpose(
-        self, mock_run: MagicMock
-    ) -> None:
-        """Zero transpose does not add subtitle metadata."""
-        command = self.call(mock_run, transpose=0)
-        self.assertFalse(any(arg.startswith("--meta=subtitle=") for arg in command))
 
     def test_failure_raises(self, mock_run: MagicMock) -> None:
         """A non-zero exit code raises RuntimeError."""
@@ -227,7 +210,7 @@ class CallChordProTest(TestCase):
 
 @patch("chordpro.subprocess.run", return_value=completed())
 class RenderChordProToPdfTest(TempFolderTestCase):
-    """Tests for render_chordpro_to_pdf and render_transposed_chord_pdf."""
+    """Tests for render_chordpro_to_pdf and render_capo_chord_pdf."""
 
     def config(self) -> Config:
         """Build a Config pointing at the temp folder."""
@@ -252,41 +235,42 @@ class RenderChordProToPdfTest(TempFolderTestCase):
         chordpro.render_chordpro_to_pdf("song-G.chordpro", self.folder, "/out", "1")
         self.assertIn(custom, mock_run.call_args.args[0])
 
-    def test_transposed_without_frontmatter_transpose(
-        self, mock_run: MagicMock
-    ) -> None:
-        """No transpose in frontmatter renders nothing."""
-        result = chordpro.render_transposed_chord_pdf(
-            "song-G.chordpro", "Song.md", {"transpose": 0}, self.config()
-        )
-        self.assertIsNone(result)
-        mock_run.assert_not_called()
-
-    def test_transposed_pdf_named_for_new_key(self, mock_run: MagicMock) -> None:
-        """The transposed PDF replaces the key suffix with the new key."""
-        result = chordpro.render_transposed_chord_pdf(
-            "song-Bb.chordpro", "Song.md", {"transpose": -3}, self.config()
-        )
+    def test_capo_chart(self, mock_run: MagicMock) -> None:
+        """A capo chart is transposed down, named for its key, and subtitled."""
+        result = chordpro.render_capo_chord_pdf("song-Bb.chordpro", 3, self.config())
         self.assertEqual(result, "/out/song-G.pdf")
-        self.assertIn("-3", mock_run.call_args.args[0])
+        command = mock_run.call_args.args[0]
+        self.assertEqual(
+            command[-6:-3],
+            ["--transpose", "-3", "--meta=subtitle=Guitar: Capo 3 to Bb"],
+        )
 
-    def test_transposed_requires_key_suffix(self, mock_run: MagicMock) -> None:
-        """Transposing a file with no key suffix raises ValueError."""
+    def test_capo_chart_uses_flat_key_names(self, mock_run: MagicMock) -> None:
+        """Chart keys reached by transposing down are spelled with flats."""
+        result = chordpro.render_capo_chord_pdf("song-E.chordpro", 1, self.config())
+        self.assertEqual(result, "/out/song-Eb.pdf")
+        self.assertIn("--meta=subtitle=Guitar: Capo 1 to E", mock_run.call_args.args[0])
+
+    def test_capo_chart_requires_key_suffix(self, mock_run: MagicMock) -> None:
+        """A capo chart for a file with no key suffix raises ValueError."""
         with self.assertRaises(ValueError):
-            chordpro.render_transposed_chord_pdf(
-                "song.chordpro", "Song.md", {"transpose": 2}, self.config()
-            )
+            chordpro.render_capo_chord_pdf("song.chordpro", 2, self.config())
         mock_run.assert_not_called()
 
-    def test_transpose_key_mismatch_warns(self, mock_run: MagicMock) -> None:
-        """A frontmatter transpose_key that disagrees is warned about and ignored."""
+    def test_expected_key_mismatch_warns(self, mock_run: MagicMock) -> None:
+        """An expected key that disagrees is warned about and ignored."""
         with self.assertLogs(level="WARNING") as logs:
-            result = chordpro.render_transposed_chord_pdf(
-                "song-Bb.chordpro",
-                "Song.md",
-                {"transpose": -3, "transpose_key": "A"},
-                self.config(),
+            result = chordpro.render_capo_chord_pdf(
+                "song-Bb.chordpro", 3, self.config(), expected_key="A"
             )
         self.assertEqual(result, "/out/song-G.pdf")
         self.assertIn("does not match", logs.output[0])
+        mock_run.assert_called_once()
+
+    def test_expected_key_match_is_silent(self, mock_run: MagicMock) -> None:
+        """An expected key that agrees logs no warning."""
+        with self.assertNoLogs(level="WARNING"):
+            chordpro.render_capo_chord_pdf(
+                "song-Bb.chordpro", 3, self.config(), expected_key="G"
+            )
         mock_run.assert_called_once()

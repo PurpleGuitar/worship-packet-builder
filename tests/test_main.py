@@ -2,9 +2,8 @@
 
 # Standard imports
 from typing import Any, List, Tuple
-from unittest import TestCase, expectedFailure
+from unittest import TestCase
 from unittest.mock import MagicMock, patch
-import logging
 import os
 import subprocess
 
@@ -30,28 +29,77 @@ class ReadMarkdownFrontmatterTest(TempFolderTestCase):
 
     def test_missing_file(self) -> None:
         """A missing file raises FileNotFoundError."""
-        with self.assertLogs(level="ERROR"), self.assertRaises(FileNotFoundError):
+        with self.assertRaises(FileNotFoundError):
             main.read_markdown_frontmatter(os.path.join(self.folder, "nope.md"))
 
     def test_no_opening_marker(self) -> None:
         """A file not starting with --- raises ValueError."""
-        with self.assertLogs(level="ERROR"), self.assertRaises(ValueError):
+        with self.assertRaises(ValueError):
             self.read("title: x\n---\n")
 
     def test_no_closing_marker(self) -> None:
         """A file with no closing --- raises ValueError."""
-        with self.assertLogs(level="ERROR"), self.assertRaises(ValueError):
+        with self.assertRaises(ValueError):
             self.read("---\ntitle: x\n")
 
     def test_not_a_mapping(self) -> None:
         """Frontmatter that is not a YAML mapping raises ValueError."""
-        with self.assertLogs(level="ERROR"), self.assertRaises(ValueError):
+        with self.assertRaises(ValueError):
             self.read("---\n- a\n- b\n---\n")
 
-    @expectedFailure
     def test_dashes_inside_value(self) -> None:
-        """BUG: '---' inside a value is taken as the closing marker."""
-        self.assertEqual(self.read("---\ntitle: a---b\n---\n"), {"title": "a---b"})
+        """'---' inside a value is not taken as the closing marker."""
+        self.assertEqual(
+            self.read("---\ntitle: a---b\nx: |\n  ---x\n---\n"),
+            {"title": "a---b", "x": "---x"},
+        )
+
+    def test_dashes_must_be_on_first_line(self) -> None:
+        """A file starting with '----' or '--- x' has no frontmatter."""
+        for content in ("----\na: 1\n---\n", "--- x\na: 1\n---\n"):
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                self.read(content)
+
+    def test_markers_may_have_trailing_whitespace(self) -> None:
+        """Marker lines with trailing spaces or CRLF line endings are accepted."""
+        self.assertEqual(self.read("--- \r\na: 1\r\n---\r\nBody"), {"a": 1})
+
+
+class ReadCapoTest(TestCase):
+    """Tests for read_capo."""
+
+    def test_capo(self) -> None:
+        """'capo: N' is returned as is; absent or 0 means no capo."""
+        self.assertEqual(main.read_capo({"capo": 3}, "S.md"), 3)
+        self.assertEqual(main.read_capo({"capo": 0}, "S.md"), 0)
+        self.assertEqual(main.read_capo({}, "S.md"), 0)
+        self.assertEqual(main.read_capo({"capo": None}, "S.md"), 0)
+
+    def test_invalid_capo(self) -> None:
+        """A capo that is not a whole number from 0 to 11 raises ValueError."""
+        for capo in (-1, 12, 2.5, "3", True):
+            with self.subTest(capo=capo), self.assertRaises(ValueError):
+                main.read_capo({"capo": capo}, "S.md")
+
+    def test_legacy_transpose(self) -> None:
+        """'transpose: N' converts to the equivalent capo, with a warning."""
+        for transpose, capo in ((-3, 3), (9, 3), (-5, 5), (2, 10)):
+            with self.subTest(transpose=transpose):
+                with self.assertLogs(level="WARNING") as logs:
+                    result = main.read_capo({"transpose": transpose}, "S.md")
+                self.assertEqual(result, capo)
+                self.assertIn(f"replace it with 'capo: {capo}'", logs.output[0])
+
+    def test_legacy_transpose_zero_ignored(self) -> None:
+        """'transpose: 0' or an empty value means no capo, silently."""
+        for transpose in (0, None, ""):
+            with self.subTest(transpose=transpose), self.assertNoLogs():
+                self.assertEqual(main.read_capo({"transpose": transpose}, "S.md"), 0)
+
+    def test_capo_and_transpose_conflict(self) -> None:
+        """Setting both capo and transpose raises ValueError."""
+        with self.assertRaises(ValueError):
+            main.read_capo({"capo": 3, "transpose": -3}, "S.md")
 
 
 class ConvertLyricsToSlidesTest(TestCase):
@@ -121,17 +169,14 @@ class ProcessSongTest(TempFolderTestCase):
         with self.assertRaises(ValueError):
             main.process_song("Song A", self.config())
 
-    @expectedFailure
     def test_song_name_with_trailing_text(self) -> None:
-        """BUG: text after the closing ]] is accepted and mangles the name."""
-        logging.disable(logging.CRITICAL)
-        self.addCleanup(logging.disable, logging.NOTSET)
+        """Text after the closing ]] is rejected."""
         with self.assertRaises(ValueError):
             main.process_song("[[Song A]] extra", self.config())
 
     def test_missing_chordpro_key(self) -> None:
         """A song with no chordpro in its frontmatter raises ValueError."""
-        write_file(self.folder, "Song A.md", "---\ntranspose: 2\n---\n")
+        write_file(self.folder, "Song A.md", "---\ncapo: 2\n---\n")
         with self.assertRaises(ValueError):
             main.process_song("[[Song A]]", self.config())
 
@@ -249,7 +294,7 @@ class EndToEndTest(TempFolderTestCase):
         write_file(
             self.music,
             "Song A.md",
-            '---\nchordpro: "[[song-a-Bb.chordpro]]"\ntranspose: -3\n---\n',
+            '---\nchordpro: "[[song-a-Bb.chordpro]]"\ncapo: 3\n---\n',
         )
         write_file(
             self.music,
@@ -295,17 +340,14 @@ class EndToEndTest(TempFolderTestCase):
         tail = ("--meta=ccli_license=12345", "--output")
         expected = [
             ("chordpro", "--config", default_config, "--page-size", "letter")
-            + ("--transpose", "0")
             + tail
             + (self.o("song-a-Bb.pdf"), self.m("song-a-Bb.chordpro")),
-            ("chordpro", "--config", default_config)
-            + ("--meta=subtitle=Guitar: Capo 3 to Bb", "--page-size", "letter")
-            + ("--transpose", "-3")
-            + tail
+            ("chordpro", "--config", default_config, "--page-size", "letter")
+            + ("--meta=ccli_license=12345", "--transpose", "-3")
+            + ("--meta=subtitle=Guitar: Capo 3 to Bb", "--output")
             + (self.o("song-a-G.pdf"), self.m("song-a-Bb.chordpro")),
             ("chordpro", "--config", default_config)
             + ("--config", self.m("song-b-D.json"), "--page-size", "letter")
-            + ("--transpose", "0")
             + tail
             + (self.o("song-b-D.pdf"), self.m("song-b-D.chordpro")),
             ("pandoc", self.o("Song A-slides.md"), "--from", "markdown")
