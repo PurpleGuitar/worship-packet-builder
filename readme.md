@@ -103,7 +103,8 @@ license number.
 With the environment variables set:
 
 ``` bash
-make run    # runs `python3 main.py --trace`
+make run            # info, warnings and errors only
+make run TRACE=1    # adds debug (tracing) output; `TRACE=1 make run` also works
 ```
 
 Or directly:
@@ -112,7 +113,8 @@ Or directly:
 python3 main.py [--trace]
 ```
 
-`--trace` enables debug logging to stderr.
+Logs go to stderr. By default they show info, warnings and errors;
+`--trace` adds debug output.
 
 # Files
 
@@ -132,7 +134,7 @@ python3 main.py [--trace]
 This project uses a `venv` virtual environment that is created and
 updated automatically by the `make` commands. The standard tooling:
 
-- `make run` to run with debug logs sent to stderr.
+- `make run` to run (add `TRACE=1` for debug logs on stderr).
 - `make lint` to run `mypy` (strict) and `pylint` on source and tests.
 - `make test` to discover and run tests with `coverage`.
 - `make format` to reformat Python source files (`black`) and

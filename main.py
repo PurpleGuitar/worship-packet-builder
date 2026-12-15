@@ -62,7 +62,11 @@ def parse_args() -> Namespace:  # pragma: no cover
             "results into a single packet."
         )
     )
-    parser.add_argument("--trace", action="store_true", help="Enable tracing output")
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="Also show debug (tracing) output",
+    )
     return parser.parse_args()
 
 
@@ -79,7 +83,7 @@ def setup_logging(trace: bool) -> None:  # pragma: no cover
             # message
             "%(message)s"
         ),
-        level=logging.DEBUG if trace else logging.WARNING,
+        level=logging.DEBUG if trace else logging.INFO,
     )
 
 

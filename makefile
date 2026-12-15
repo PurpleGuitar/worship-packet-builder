@@ -5,9 +5,12 @@ PY_SOURCES := $(shell find . -type f -name '*.py' -not -path './.*' -not -path '
 # Run app
 #
 
+# Set TRACE=1 (`make run TRACE=1` or `TRACE=1 make run`) for debug output.
+TRACE ?=
+
 .PHONY: run
 run: .venv
-	. .venv/bin/activate && python3 main.py --trace
+	. .venv/bin/activate && python3 main.py $(if $(TRACE),--trace)
 
 #
 # Virtual environment management
