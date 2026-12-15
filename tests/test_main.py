@@ -1,17 +1,384 @@
-""" Tests for main.py """
+"""Tests for main.py."""
 
 # Standard imports
-import unittest
-
-# Library imports
+from typing import Any, List, Tuple
+from unittest import TestCase, expectedFailure
+from unittest.mock import MagicMock, patch
+import logging
+import os
+import subprocess
 
 # Project imports
 import main
+from config import Config
+from tests.helpers import TempFolderTestCase, completed, make_config, write_file
 
 
-class MainTest(unittest.TestCase):
-    """Tests for main.py"""
+class ReadMarkdownFrontmatterTest(TempFolderTestCase):
+    """Tests for read_markdown_frontmatter."""
 
-    def test_example(self) -> None:
-        """Example test"""
-        self.assertTrue(callable(main.main))
+    def read(self, content: str) -> Any:
+        """Write content to a Markdown file and read its frontmatter."""
+        return main.read_markdown_frontmatter(write_file(self.folder, "a.md", content))
+
+    def test_parses_frontmatter(self) -> None:
+        """YAML between the --- markers is returned as a dict."""
+        self.assertEqual(
+            self.read('---\nsongs:\n  - "[[A]]"\ntranspose: 2\n---\nBody text\n'),
+            {"songs": ["[[A]]"], "transpose": 2},
+        )
+
+    def test_missing_file(self) -> None:
+        """A missing file raises FileNotFoundError."""
+        with self.assertLogs(level="ERROR"), self.assertRaises(FileNotFoundError):
+            main.read_markdown_frontmatter(os.path.join(self.folder, "nope.md"))
+
+    def test_no_opening_marker(self) -> None:
+        """A file not starting with --- raises ValueError."""
+        with self.assertLogs(level="ERROR"), self.assertRaises(ValueError):
+            self.read("title: x\n---\n")
+
+    def test_no_closing_marker(self) -> None:
+        """A file with no closing --- raises ValueError."""
+        with self.assertLogs(level="ERROR"), self.assertRaises(ValueError):
+            self.read("---\ntitle: x\n")
+
+    def test_not_a_mapping(self) -> None:
+        """Frontmatter that is not a YAML mapping raises ValueError."""
+        with self.assertLogs(level="ERROR"), self.assertRaises(ValueError):
+            self.read("---\n- a\n- b\n---\n")
+
+    @expectedFailure
+    def test_dashes_inside_value(self) -> None:
+        """BUG: '---' inside a value is taken as the closing marker."""
+        self.assertEqual(self.read("---\ntitle: a---b\n---\n"), {"title": "a---b"})
+
+
+class ConvertLyricsToSlidesTest(TestCase):
+    """Tests for convert_lyrics_to_slides."""
+
+    def test_blank_line_breaks_slide(self) -> None:
+        """A blank line after lyrics starts a new slide."""
+        self.assertEqual(
+            main.convert_lyrics_to_slides("a\nb\n\nc", 4), "a  \nb  \n\n---\n\nc  "
+        )
+
+    def test_leading_and_repeated_blank_lines(self) -> None:
+        """Blank lines with no lyrics before them add no slide break."""
+        self.assertEqual(
+            main.convert_lyrics_to_slides("\n\na\n\n\nb", 4), "a  \n\n---\n\nb  "
+        )
+
+    def test_max_lines_per_slide(self) -> None:
+        """Lines beyond num_lines_per_slide start a new slide."""
+        self.assertEqual(
+            main.convert_lyrics_to_slides("a\nb\nc\nd\ne", 2),
+            "a  \nb  \n\n---\n\nc  \nd  \n\n---\n\ne  ",
+        )
+
+    def test_semicolon_splits_line(self) -> None:
+        """A semicolon splits a lyric into two lines on the same slide."""
+        self.assertEqual(main.convert_lyrics_to_slides("x; y\nz", 2), "x  \ny  \nz  ")
+
+    def test_ccli_line_never_breaks(self) -> None:
+        """CCLI and copyright lines stay on the slide even when it is full."""
+        self.assertEqual(
+            main.convert_lyrics_to_slides("a\nCCLI License # 1\n© 2020", 1),
+            "a  \nCCLI License # 1  \n© 2020  ",
+        )
+
+    def test_instrumental(self) -> None:
+        """'(Instrumental)' becomes a blank slide with a speaker note."""
+        self.assertEqual(
+            main.convert_lyrics_to_slides("a\n\n(Instrumental)\n\nb", 4),
+            "a  \n\n---\n\n\n::: notes\n(blank slide)\n:::\n\n---\n\nb  ",
+        )
+
+    def test_play_n_times_repeats_section(self) -> None:
+        """'(PLAY 3 TIMES)' repeats the section's slides twice more."""
+        self.assertEqual(
+            main.convert_lyrics_to_slides("a\nb\n(play 3 times)", 4),
+            "a  \nb  \n\n---\n\na  \nb  \n\n---\n\na  \nb  ",
+        )
+
+    def test_play_n_times_repeats_multi_slide_section(self) -> None:
+        """Repeating a section that spans slides keeps its slide breaks."""
+        self.assertEqual(
+            main.convert_lyrics_to_slides("a\nb\nc\n(PLAY 2 TIMES)", 2),
+            "a  \nb  \n\n---\n\nc  \n\n---\n\na  \nb  \n\n---\n\nc  ",
+        )
+
+
+class ProcessSongTest(TempFolderTestCase):
+    """Tests for process_song input validation."""
+
+    def config(self) -> Config:
+        """Build a Config pointing at the temp folder."""
+        return make_config(self.folder, self.folder)
+
+    def test_song_name_must_be_wikilink(self) -> None:
+        """A song name not in [[...]] form raises ValueError."""
+        with self.assertRaises(ValueError):
+            main.process_song("Song A", self.config())
+
+    @expectedFailure
+    def test_song_name_with_trailing_text(self) -> None:
+        """BUG: text after the closing ]] is accepted and mangles the name."""
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+        with self.assertRaises(ValueError):
+            main.process_song("[[Song A]] extra", self.config())
+
+    def test_missing_chordpro_key(self) -> None:
+        """A song with no chordpro in its frontmatter raises ValueError."""
+        write_file(self.folder, "Song A.md", "---\ntranspose: 2\n---\n")
+        with self.assertRaises(ValueError):
+            main.process_song("[[Song A]]", self.config())
+
+    def test_missing_chordpro_file(self) -> None:
+        """A chordpro link to a file that does not exist raises."""
+        write_file(self.folder, "Song A.md", "---\nchordpro: x-G.chordpro\n---\n")
+        with self.assertRaises(FileNotFoundError):
+            main.process_song("[[Song A]]", self.config())
+
+
+SONG_A_CHORDPRO = """\
+{title: Song A}
+# a comment line
+{comment: Verse 1}
+[Bb]Amazing [F]grace how [Eb]sweet the [Bb]sound
+That saved a wretch like me
+
+{comment: Chorus}
+[Bb]My chains are gone; I've been set free
+
+CCLI License # %{ccli_license}
+"""
+
+SONG_B_CHORDPRO = """\
+{title: Song B}
+{comment: Intro}
+[D] [G] [D]
+
+{comment: Verse}
+[D]Line one
+[G]Line two
+[A]Line three
+(PLAY 2 TIMES)
+
+{comment: Instrumental}
+
+{comment: Chorus - softly}
+[D]Hal - le - lu - jah
+
+CCLI License # %{ccli_license}
+"""
+
+SONG_A_LYRICS = (
+    "# Song A\n"
+    "\n"
+    "Amazing grace how sweet the sound\n"
+    "That saved a wretch like me\n"
+    "\n"
+    "My chains are gone; I've been set free\n"
+    "\n"
+    "CCLI License # 12345"
+)
+
+SONG_B_LYRICS = (
+    "# Song B\n"
+    "\n"
+    "Line one\n"
+    "Line two\n"
+    "Line three\n"
+    "(PLAY 2 TIMES)\n"
+    "\n"
+    "(Instrumental)\n"
+    "\n"
+    "Hallelujah\n"
+    "\n"
+    "CCLI License # 12345"
+)
+
+SONG_A_SLIDES = (
+    "# Song A  \n"
+    "\n---\n\n"
+    "Amazing grace how sweet the sound  \n"
+    "That saved a wretch like me  \n"
+    "\n---\n\n"
+    "My chains are gone  \n"
+    "I've been set free  \n"
+    "\n---\n\n"
+    "CCLI License # 12345  "
+)
+
+SONG_B_SLIDES = (
+    "# Song B  \n"
+    "\n---\n\n"
+    "Line one  \n"
+    "Line two  \n"
+    "\n---\n\n"
+    "Line three  \n"
+    "\n---\n\n"
+    "Line one  \n"
+    "Line two  \n"
+    "\n---\n\n"
+    "Line three  \n"
+    "\n---\n\n"
+    "\n::: notes\n(blank slide)\n:::\n\n---\n\n"
+    "Hallelujah  \n"
+    "\n---\n\n"
+    "CCLI License # 12345  "
+)
+
+
+class EndToEndTest(TempFolderTestCase):
+    """Run main() on a two-song setlist with external tools mocked out."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.music = os.path.join(self.folder, "music")
+        self.out = os.path.join(self.folder, "out")
+        os.mkdir(self.music)
+        os.mkdir(self.out)
+        self.source = write_file(
+            self.folder,
+            "setlist.md",
+            '---\nsongs:\n  - "[[Song A]]"\n  - "[[Song B]]"\n---\nNotes\n',
+        )
+        write_file(
+            self.music,
+            "Song A.md",
+            '---\nchordpro: "[[song-a-Bb.chordpro]]"\ntranspose: -3\n---\n',
+        )
+        write_file(
+            self.music,
+            "Song B.md",
+            "---\nchordpro: song-b-D.chordpro\nnum_lines_per_slide: 2\n---\n",
+        )
+        write_file(self.music, "song-a-Bb.chordpro", SONG_A_CHORDPRO)
+        write_file(self.music, "song-b-D.chordpro", SONG_B_CHORDPRO)
+        write_file(self.music, "song-b-D.json", "{}")
+        self.env = {
+            "WORSHIP_PACKET_SOURCE_FILE": self.source,
+            "WORSHIP_PACKET_MUSIC_FOLDER": self.music,
+            "WORSHIP_PACKET_OUTPUT_FOLDER": self.out,
+            "WORSHIP_PACKET_CCLI_LICENSE_NUMBER": "12345",
+        }
+
+    def run_main(self, mock_run: MagicMock) -> List[Tuple[str, ...]]:
+        """Run main() and return the external commands it ran."""
+        with patch.dict(os.environ, self.env), patch("sys.argv", ["main.py"]), patch(
+            "main.setup_logging"
+        ):
+            main.main()
+        return [tuple(call.args[0]) for call in mock_run.call_args_list]
+
+    def m(self, filename: str) -> str:
+        """Path in the music folder."""
+        return os.path.join(self.music, filename)
+
+    def o(self, filename: str) -> str:
+        """Path in the output folder."""
+        return os.path.join(self.out, filename)
+
+    def read_output(self, filename: str) -> str:
+        """Read a file from the output folder."""
+        with open(self.o(filename), "r", encoding="utf-8") as f:
+            return f.read()
+
+    @patch("subprocess.run", return_value=completed())
+    def test_commands(self, mock_run: MagicMock) -> None:
+        """chordpro, pandoc and pdfunite are run with the expected arguments."""
+        default_config = self.m("chordpro-config-default.json")
+        template = self.m("template.pptx")
+        tail = ("--meta=ccli_license=12345", "--output")
+        expected = [
+            ("chordpro", "--config", default_config, "--page-size", "letter")
+            + ("--transpose", "0")
+            + tail
+            + (self.o("song-a-Bb.pdf"), self.m("song-a-Bb.chordpro")),
+            ("chordpro", "--config", default_config)
+            + ("--meta=subtitle=Guitar: Capo 3 to Bb", "--page-size", "letter")
+            + ("--transpose", "-3")
+            + tail
+            + (self.o("song-a-G.pdf"), self.m("song-a-Bb.chordpro")),
+            ("chordpro", "--config", default_config)
+            + ("--config", self.m("song-b-D.json"), "--page-size", "letter")
+            + ("--transpose", "0")
+            + tail
+            + (self.o("song-b-D.pdf"), self.m("song-b-D.chordpro")),
+            ("pandoc", self.o("Song A-slides.md"), "--from", "markdown")
+            + ("--output", self.o("Song A-slides.pptx"), "--reference-doc", template),
+            ("pandoc", self.o("Song B-slides.md"), "--from", "markdown")
+            + ("--output", self.o("Song B-slides.pptx"), "--reference-doc", template),
+            ("pandoc", self.o("setlist-slides.md"), "--from", "markdown")
+            + ("--output", self.o("setlist-slides.pptx"), "--reference-doc", template),
+            (
+                "pdfunite",
+                self.o("song-a-Bb.pdf"),
+                self.o("song-a-G.pdf"),
+                self.o("song-b-D.pdf"),
+                self.o("setlist-worship-music.pdf"),
+            ),
+            (
+                "pdfunite",
+                self.o("song-a-Bb.pdf"),
+                self.o("song-b-D.pdf"),
+                self.o("setlist-non-capo-worship-music.pdf"),
+            ),
+            (
+                "pdfunite",
+                self.o("song-a-G.pdf"),
+                self.o("song-b-D.pdf"),
+                self.o("setlist-guitar-worship-music.pdf"),
+            ),
+        ]
+        self.assertCountEqual(self.run_main(mock_run), expected)
+
+    @patch("subprocess.run", return_value=completed())
+    def test_output_files(self, mock_run: MagicMock) -> None:
+        """Lyrics, slides and sections files are written to the output folder."""
+        self.run_main(mock_run)
+        self.assertEqual(self.read_output("Song A-lyrics.md"), SONG_A_LYRICS)
+        self.assertEqual(self.read_output("Song B-lyrics.md"), SONG_B_LYRICS)
+        self.assertEqual(
+            self.read_output("setlist-lyrics.md"),
+            SONG_A_LYRICS + "\n\n" + SONG_B_LYRICS + "\n\n",
+        )
+        self.assertEqual(self.read_output("Song A-slides.md"), SONG_A_SLIDES)
+        self.assertEqual(self.read_output("Song B-slides.md"), SONG_B_SLIDES)
+        self.assertEqual(
+            self.read_output("setlist-slides.md"),
+            SONG_A_SLIDES + "\n\n---\n\n" + SONG_B_SLIDES + "\n\n---\n\n",
+        )
+        self.assertEqual(
+            self.read_output("setlist-sections.txt"),
+            "Song A: Verse 1, Chorus\nSong B: Verse (x2), Chorus",
+        )
+
+    @patch("subprocess.run", return_value=completed())
+    def test_no_songs(self, mock_run: MagicMock) -> None:
+        """An empty setlist runs nothing and writes nothing."""
+        write_file(self.folder, "setlist.md", "---\nsongs: []\n---\n")
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(self.run_main(mock_run), [])
+        self.assertEqual(os.listdir(self.out), [])
+
+    @patch("subprocess.run")
+    def test_tool_failure_exits(self, mock_run: MagicMock) -> None:
+        """A failing external tool makes main() exit with status 1."""
+        mock_run.return_value = subprocess.CompletedProcess([], 1, "", "boom")
+        with self.assertLogs(level="ERROR"), self.assertRaises(SystemExit) as cm:
+            self.run_main(mock_run)
+        self.assertEqual(cm.exception.code, 1)
+
+    @patch("subprocess.run", return_value=completed())
+    def test_missing_env_exits(self, mock_run: MagicMock) -> None:
+        """Missing configuration makes main() exit with status 1."""
+        del self.env["WORSHIP_PACKET_MUSIC_FOLDER"]
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertLogs(level="ERROR"), self.assertRaises(SystemExit) as cm:
+                self.run_main(mock_run)
+        self.assertEqual(cm.exception.code, 1)
+        mock_run.assert_not_called()
