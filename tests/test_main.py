@@ -437,7 +437,15 @@ class EndToEndTest(TempFolderTestCase):
         )
         self.assertEqual(
             self.read_output("setlist-sections.txt"),
-            "Song A: Verse 1, Chorus\nSong B: Verse (x2), Chorus",
+            "# Section Order\n"
+            "\n"
+            "## Song A\n"
+            "Verse 1\n"
+            "Chorus\n"
+            "\n"
+            "## Song B\n"
+            "Verse (x2)\n"
+            "Chorus\n",
         )
 
     @patch("subprocess.run", return_value=completed())

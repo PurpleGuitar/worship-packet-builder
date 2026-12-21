@@ -347,7 +347,11 @@ def build_packet(songs: List[SongOutputs], config: Config) -> None:
 
     write_text_file(
         config.packet_path("-sections.txt"),
-        "\n".join(f"{song.name}: {', '.join(song.sections)}" for song in songs),
+        "\n\n".join(
+            ["# Section Order"]
+            + [f"## {song.name}\n" + "\n".join(song.sections) for song in songs]
+        )
+        + "\n",
     )
 
 
