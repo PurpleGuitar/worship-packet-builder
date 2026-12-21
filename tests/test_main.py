@@ -254,7 +254,7 @@ SONG_B_CHORDPRO = """\
 CCLI License # %{ccli_license}
 """
 
-SONG_A_LYRICS_MD = (
+SONG_A_LYRICS_TXT = (
     "# Song A\n"
     "\n"
     "Verse 1\n"
@@ -267,7 +267,7 @@ SONG_A_LYRICS_MD = (
     "CCLI License # 12345"
 )
 
-SONG_B_LYRICS_MD = (
+SONG_B_LYRICS_TXT = (
     "# Song B\n"
     "\n"
     "Intro\n"
@@ -423,11 +423,11 @@ class EndToEndTest(TempFolderTestCase):
     def test_output_files(self, mock_run: MagicMock) -> None:
         """Lyrics, slides and sections files are written to the output folder."""
         self.run_main(mock_run)
-        self.assertEqual(self.read_output("Song A-lyrics.md"), SONG_A_LYRICS_MD)
-        self.assertEqual(self.read_output("Song B-lyrics.md"), SONG_B_LYRICS_MD)
+        self.assertEqual(self.read_output("Song A-lyrics.txt"), SONG_A_LYRICS_TXT)
+        self.assertEqual(self.read_output("Song B-lyrics.txt"), SONG_B_LYRICS_TXT)
         self.assertEqual(
-            self.read_output("setlist-lyrics.md"),
-            SONG_A_LYRICS_MD + "\n\n" + SONG_B_LYRICS_MD + "\n\n",
+            self.read_output("setlist-lyrics.txt"),
+            SONG_A_LYRICS_TXT + "\n\n" + SONG_B_LYRICS_TXT + "\n\n",
         )
         self.assertEqual(self.read_output("Song A-slides.md"), SONG_A_SLIDES)
         self.assertEqual(self.read_output("Song B-slides.md"), SONG_B_SLIDES)

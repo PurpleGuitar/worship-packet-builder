@@ -43,7 +43,7 @@ class SongOutputs:
     name: str
     chords_pdf: str
     capo_chords_pdf: Optional[str]
-    lyrics_md: str
+    lyrics_txt: str
     slides_md: str
     sections: List[str]
 
@@ -294,8 +294,8 @@ def process_song(song: Song, config: Config) -> SongOutputs:
         if song.capo
         else None
     )
-    lyrics_md = write_text_file(
-        config.output_path(song.name + "-lyrics.md"),
+    lyrics_txt = write_text_file(
+        config.output_path(song.name + "-lyrics.txt"),
         chordpro_file.lyrics_with_sections,
     )
     slides_md = write_text_file(
@@ -308,7 +308,7 @@ def process_song(song: Song, config: Config) -> SongOutputs:
         name=song.name,
         chords_pdf=chords_pdf,
         capo_chords_pdf=capo_chords_pdf,
-        lyrics_md=lyrics_md,
+        lyrics_txt=lyrics_txt,
         slides_md=slides_md,
         sections=chordpro_file.sections,
     )
@@ -336,7 +336,7 @@ def build_packet(songs: List[SongOutputs], config: Config) -> None:
     )
 
     concatenate_files(
-        [song.lyrics_md for song in songs], config.packet_path("-lyrics.md"), "\n\n"
+        [song.lyrics_txt for song in songs], config.packet_path("-lyrics.txt"), "\n\n"
     )
     slides_md = concatenate_files(
         [song.slides_md for song in songs],

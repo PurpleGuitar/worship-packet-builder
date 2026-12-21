@@ -8,8 +8,9 @@ setlist, it produces:
   optional capo chart for guitar, combined into `...-worship-music.pdf`
   (all charts), `...-non-capo-worship-music.pdf` (original keys) and
   `...-guitar-worship-music.pdf` (capo charts where available).
-- **Lyrics sheets** --- chords and directives stripped out, written to
-  Markdown (one combined `...-lyrics.md`).
+- **Lyrics sheets** --- chords and directives stripped out, with each
+  section name above its lyrics, written to plain text (one combined
+  `...-lyrics.txt`).
 - **Presentation slides** --- lyrics broken into slides and rendered to
   PowerPoint (`.pptx`) via `pandoc`, both per-song and as one combined
   deck.
