@@ -56,6 +56,17 @@ class ChordProFileTest(TempFolderTestCase):
             "CCLI License # 12345",
         )
 
+    def test_lyrics_with_sections(self) -> None:
+        """Section names sit above their lyrics; ' - ' notes are dropped."""
+        song = self.load(
+            "{title: S}\n{comment: Verse 1}\n[G]Words\n\n"
+            "{comment: Chorus - softly}\nMore\n\nCCLI License # %{ccli_license}\n"
+        )
+        self.assertEqual(
+            song.lyrics_with_sections,
+            "# S\n\nVerse 1\nWords\n\nChorus\nMore\n\nCCLI License # 12345",
+        )
+
     def test_lyrics_instrumental_comment(self) -> None:
         """An instrumental comment becomes '(Instrumental)'."""
         song = self.load(

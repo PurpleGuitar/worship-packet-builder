@@ -29,6 +29,7 @@ class ChordProFile:
     """The lyrics and section order extracted from a .chordpro file."""
 
     lyrics: str
+    lyrics_with_sections: str
     sections: List[str]
 
     @classmethod
@@ -43,12 +44,21 @@ class ChordProFile:
             )
         return cls(
             lyrics=extract_lyrics(text, ccli_license_number),
+            lyrics_with_sections=extract_lyrics(
+                text, ccli_license_number, include_sections=True
+            ),
             sections=extract_sections(text),
         )
 
 
-def extract_lyrics(text: str, ccli_license_number: str) -> str:
-    """Extract lyrics as Markdown: title heading, no chords, directives or comments."""
+def extract_lyrics(
+    text: str, ccli_license_number: str, include_sections: bool = False
+) -> str:
+    """Extract lyrics as Markdown: title heading, no chords, directives or comments.
+
+    With include_sections, each `{comment: ...}` section name (e.g. "Chorus")
+    is kept on its own line above the section's lyrics.
+    """
     lyrics_lines: List[str] = []
     last_line = ""
     for line in text.splitlines():
@@ -65,8 +75,11 @@ def extract_lyrics(text: str, ccli_license_number: str) -> str:
         # mirroring chordpro's `--meta=ccli_license=...` substitution for the PDF.
         line = line.replace("%{ccli_license}", ccli_license_number)
         # Replace instrumentals with (Instrumental)
+        section_match = re.match(r"\{comment:\s*(.+?)\s*\}", line, re.IGNORECASE)
         if re.match(r".*comment.*instrumental.*", line, re.IGNORECASE):
             line = "(Instrumental)"
+        elif include_sections and section_match:
+            line = section_match.group(1).split(" - ")[0].strip()
         # Strip directives enclosed in {}
         line = re.sub(r"\{.*?\}", "", line)
         # Remove chord annotations enclosed in []

@@ -295,7 +295,8 @@ def process_song(song: Song, config: Config) -> SongOutputs:
         else None
     )
     lyrics_md = write_text_file(
-        config.output_path(song.name + "-lyrics.md"), chordpro_file.lyrics
+        config.output_path(song.name + "-lyrics.md"),
+        chordpro_file.lyrics_with_sections,
     )
     slides_md = write_text_file(
         config.output_path(song.name + "-slides.md"),
